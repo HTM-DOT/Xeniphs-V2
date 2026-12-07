@@ -219,7 +219,8 @@ bool RunLive60HzUpscaleMode(
     bool dumpClip)
 {
     const char* presetName = (preset == UpscalePreset::GameDetailCnn) ? "cnn" : "fast";
-    const char* aaName = (aaMode == AntiAliasingMode::Smaa1x) ? "smaa1x" : "off";
+    const char* aaName = (aaMode == AntiAliasingMode::SmaaUltraSafe) ? "smaa_ultra"
+                       : ((aaMode == AntiAliasingMode::SmaaFast) ? "smaa_fast" : "off");
     std::printf("[Mode %s/%s] %s (%s + %s) -> 1920x1080 @ 60 Hz on %s%s...\n",
         modeTag.c_str(), subDir.c_str(),
         isDualGpuCrossAdapter ? "Dual-GPU (GTX 1650 -> Iris Xe)" : "Single-GPU (GTX 1650)",
@@ -644,7 +645,8 @@ int main(int argc, char** argv) {
     }
 
     const UpscalePreset preset = (presetStr == "fast") ? UpscalePreset::FastEasu : UpscalePreset::GameDetailCnn;
-    const AntiAliasingMode aaMode = (aaStr == "off") ? AntiAliasingMode::Off : AntiAliasingMode::Smaa1x;
+    const AntiAliasingMode aaMode = (aaStr == "off") ? AntiAliasingMode::Off
+                                  : ((aaStr == "smaa-fast" || aaStr == "smaa_fast") ? AntiAliasingMode::SmaaFast : AntiAliasingMode::SmaaUltraSafe);
 
     ComPtr<IDXGIAdapter1> igpu, dgpu;
     AdapterInfo iInfo{}, dInfo{};

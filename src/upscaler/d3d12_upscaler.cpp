@@ -76,8 +76,8 @@ struct SmaaCB {
     float invSrcH;
     float threshold;
     float cornerRounding;
-    float pad0;
-    float pad1;
+    uint32_t maxSearchSteps;
+    uint32_t flagsAndDiag;
 };
 
 struct HudCB {
@@ -371,13 +371,14 @@ bool D3D12Upscaler::CreateRootSignaturesAndPipelines() {
         }
     }
 
-    // 1b. SMAA 1x Compute Root Signature: [0] 8 constants b0, [1] table t0, [2] table t1, [3] table u0, static s0 linear clamp
+    // 1b. SMAA Compute Root Signature: [0] 8 constants b0, [1] t0, [2] t1, [3] t2, [4] u0, static s0 linear clamp
     {
         D3D12_DESCRIPTOR_RANGE1 rT0{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
         D3D12_DESCRIPTOR_RANGE1 rT1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+        D3D12_DESCRIPTOR_RANGE1 rT2{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
         D3D12_DESCRIPTOR_RANGE1 rU0{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
 
-        D3D12_ROOT_PARAMETER1 params[4]{};
+        D3D12_ROOT_PARAMETER1 params[5]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[0].Constants = {0, 0, 8};
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -385,7 +386,9 @@ bool D3D12Upscaler::CreateRootSignaturesAndPipelines() {
         params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[2].DescriptorTable = {1, &rT1};
         params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[3].DescriptorTable = {1, &rU0};
+        params[3].DescriptorTable = {1, &rT2};
+        params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[4].DescriptorTable = {1, &rU0};
 
         D3D12_STATIC_SAMPLER_DESC samp{};
         samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -396,7 +399,7 @@ bool D3D12Upscaler::CreateRootSignaturesAndPipelines() {
 
         D3D12_VERSIONED_ROOT_SIGNATURE_DESC rsd{};
         rsd.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-        rsd.Desc_1_1.NumParameters = 4;
+        rsd.Desc_1_1.NumParameters = 5;
         rsd.Desc_1_1.pParameters = params;
         rsd.Desc_1_1.NumStaticSamplers = 1;
         rsd.Desc_1_1.pStaticSamplers = &samp;
@@ -696,17 +699,17 @@ bool D3D12Upscaler::CreateIntermediateAndHudResources() {
     h.ptr += 6 * srvDescSize_;
     device_->CreateShaderResourceView(hudFontTex_.Get(), &fSrv, h);
 
-    // SMAA 1x 64x64 R8G8_UNORM Area LUT uploaded once at init (slot 13)
+    // SMAA 128x192 R8G8_UNORM Area LUT (orthogonal 128x128 + diagonal 64x64) uploaded once at init (slot 13)
     {
-        std::array<uint8_t, 64 * 64 * 2> areaBytes{};
-        GenerateSmaaAreaLut64x64(areaBytes);
-        auto areaDesc = Tex2DDesc(DXGI_FORMAT_R8G8_UNORM, 64, 64, D3D12_RESOURCE_FLAG_NONE);
+        std::array<uint8_t, 128 * 192 * 2> areaBytes{};
+        GenerateSmaaAreaLut128x192(areaBytes);
+        auto areaDesc = Tex2DDesc(DXGI_FORMAT_R8G8_UNORM, 128, 192, D3D12_RESOURCE_FLAG_NONE);
         if (!HrOk(device_->CreateCommittedResource(&hpDef, D3D12_HEAP_FLAG_NONE, &areaDesc,
             D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&smaaAreaTex_)), "CreateSmaaAreaTex")) {
             return false;
         }
-        const uint32_t areaPitch = AlignUp(64 * 2, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-        auto areaUpDesc = BufferDesc(static_cast<uint64_t>(areaPitch) * 64);
+        const uint32_t areaPitch = AlignUp(128 * 2, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        auto areaUpDesc = BufferDesc(static_cast<uint64_t>(areaPitch) * 192);
         ComPtr<ID3D12Resource> areaUpload;
         if (!HrOk(device_->CreateCommittedResource(&hpUp, D3D12_HEAP_FLAG_NONE, &areaUpDesc,
             D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&areaUpload)), "CreateSmaaAreaUp")) {
@@ -714,13 +717,13 @@ bool D3D12Upscaler::CreateIntermediateAndHudResources() {
         }
         uint8_t* pArea = nullptr;
         areaUpload->Map(0, nullptr, reinterpret_cast<void**>(&pArea));
-        for (uint32_t y = 0; y < 64; ++y) {
-            std::memcpy(pArea + static_cast<size_t>(y) * areaPitch, areaBytes.data() + static_cast<size_t>(y) * 128, 128);
+        for (uint32_t y = 0; y < 192; ++y) {
+            std::memcpy(pArea + static_cast<size_t>(y) * areaPitch, areaBytes.data() + static_cast<size_t>(y) * 256, 256);
         }
         areaUpload->Unmap(0, nullptr);
 
         D3D12_TEXTURE_COPY_LOCATION aSrc{areaUpload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-        aSrc.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8_UNORM, 64, 64, 1, areaPitch};
+        aSrc.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8_UNORM, 128, 192, 1, areaPitch};
         D3D12_TEXTURE_COPY_LOCATION aDst{smaaAreaTex_.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {0}};
 
         allocators_[0]->Reset();
@@ -1047,7 +1050,8 @@ bool D3D12Upscaler::ProcessFrame(
         }
     }
 
-    const bool runSmaa = (cfg.aaMode == AntiAliasingMode::Smaa1x);
+    const bool runSmaa = (cfg.aaMode != AntiAliasingMode::Off);
+    const bool smaaUltraSafe = (cfg.aaMode == AntiAliasingMode::SmaaUltraSafe);
     const bool runCnn  = (cfg.preset == UpscalePreset::GameDetailCnn);
     if (runSmaa && (srcWidth > smaaCapW_ || srcHeight > smaaCapH_)) {
         if (!EnsureSmaaResources(srcWidth, srcHeight)) return false;
@@ -1084,7 +1088,7 @@ bool D3D12Upscaler::ProcessFrame(
 
     uint32_t upscaleSrcSrvSlot = inputSlotIndex;
 
-    // Optional Pass 0: SMAA 1x at source resolution (720p)
+    // Optional Pass 0: SMAA at source resolution (720p)
     if (runSmaa) {
         D3D12_RESOURCE_BARRIER preBars[3]{};
         uint32_t nPre = 0;
@@ -1107,8 +1111,10 @@ bool D3D12Upscaler::ProcessFrame(
         smaaCb.srcH = srcHeight;
         smaaCb.invSrcW = 1.0f / static_cast<float>(srcWidth);
         smaaCb.invSrcH = 1.0f / static_cast<float>(srcHeight);
-        smaaCb.threshold = 0.20f;
-        smaaCb.cornerRounding = 0.15f;
+        smaaCb.threshold = smaaUltraSafe ? 0.08f : 0.10f;
+        smaaCb.cornerRounding = smaaUltraSafe ? 0.15f : 0.20f;
+        smaaCb.maxSearchSteps = smaaUltraSafe ? 24u : 16u;
+        smaaCb.flagsAndDiag = 8u | 0x10000u;
 
         const UINT gx = (srcWidth + 7) / 8;
         const UINT gy = (srcHeight + 7) / 8;
@@ -1125,7 +1131,8 @@ bool D3D12Upscaler::ProcessFrame(
         cmdList_->SetComputeRoot32BitConstants(0, 8, &smaaCb, 0);
         cmdList_->SetComputeRootDescriptorTable(1, inSrv);
         cmdList_->SetComputeRootDescriptorTable(2, hSlot(13));
-        cmdList_->SetComputeRootDescriptorTable(3, hSlot(7));
+        cmdList_->SetComputeRootDescriptorTable(3, hSlot(13));
+        cmdList_->SetComputeRootDescriptorTable(4, hSlot(7));
         cmdList_->Dispatch(gx, gy, 1);
 
         auto bEdge = TransitionBarrier(smaaEdgesTex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -1136,18 +1143,20 @@ bool D3D12Upscaler::ProcessFrame(
         cmdList_->SetPipelineState(useFp16 ? smaaWeightsPsoFp16_.Get() : smaaWeightsPsoFp32_.Get());
         cmdList_->SetComputeRootDescriptorTable(1, hSlot(8));
         cmdList_->SetComputeRootDescriptorTable(2, hSlot(13));
-        cmdList_->SetComputeRootDescriptorTable(3, hSlot(9));
+        cmdList_->SetComputeRootDescriptorTable(3, hSlot(13));
+        cmdList_->SetComputeRootDescriptorTable(4, hSlot(9));
         cmdList_->Dispatch(gx, gy, 1);
 
         auto bW = TransitionBarrier(smaaBlendTex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         cmdList_->ResourceBarrier(1, &bW);
         smaaBlendState_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
-        // 0c. Neighborhood blend -> smaaOutTex_
+        // 0c. Neighborhood blend + UI/text/texture protection -> smaaOutTex_
         cmdList_->SetPipelineState(useFp16 ? smaaBlendPsoFp16_.Get() : smaaBlendPsoFp32_.Get());
         cmdList_->SetComputeRootDescriptorTable(1, inSrv);
         cmdList_->SetComputeRootDescriptorTable(2, hSlot(10));
-        cmdList_->SetComputeRootDescriptorTable(3, hSlot(11));
+        cmdList_->SetComputeRootDescriptorTable(3, hSlot(8));
+        cmdList_->SetComputeRootDescriptorTable(4, hSlot(11));
         cmdList_->Dispatch(gx, gy, 1);
 
         auto bOut = TransitionBarrier(smaaOutTex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

@@ -31,14 +31,15 @@ enum class UpscalePreset : uint32_t {
 
 enum class AntiAliasingMode : uint32_t {
     Off = 0,
-    Smaa1x = 1,
+    SmaaUltraSafe = 1, // Default: color edges, 32 ortho / 16 diag, corner rounding 0.15, UI/text/texture mask
+    SmaaFast = 2,      // Lighter: color edges, 16 ortho / 8 diag, corner rounding 0.20, UI/text/texture mask
 };
 
 struct UpscalerConfig {
     GpuPreferenceMode gpuMode = GpuPreferenceMode::Auto;
     LUID explicitLuid{0, 0};
     UpscalePreset preset = UpscalePreset::GameDetailCnn;
-    AntiAliasingMode aaMode = AntiAliasingMode::Smaa1x;
+    AntiAliasingMode aaMode = AntiAliasingMode::SmaaUltraSafe;
     float sharpness = 0.35f;        // [0.0, 1.0]
     bool aspectRatioLock = true;
     bool cursorScalingClip = true;

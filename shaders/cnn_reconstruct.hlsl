@@ -34,6 +34,68 @@ F4 LoadFeatDirect(int2 p, int2 maxSrc)
     return F4(gFeat.Load(int3(clamp(p, int2(0, 0), maxSrc), 0)));
 }
 
+F1 FastLumaCnn(F3 c)
+{
+    return c.r * F1(0.5) + c.g + c.b * F1(0.5);
+}
+
+void AccumulateDirCnn(
+    inout F2 dir,
+    inout F1 len,
+    F1 weight,
+    F1 lA, F1 lB, F1 lC, F1 lD, F1 lE)
+{
+    F1 lenX = max(abs(lD - lC), abs(lC - lB));
+    F1 dirX = lD - lB;
+    dir.x += dirX * weight;
+    lenX = clamp(abs(dirX) / max(lenX, F1(1e-3)), F1(0.0), F1(1.0));
+    lenX *= lenX;
+    len += lenX * weight;
+
+    F1 lenY = max(abs(lE - lC), abs(lC - lA));
+    F1 dirY = lE - lA;
+    dir.y += dirY * weight;
+    lenY = clamp(abs(dirY) / max(lenY, F1(1e-3)), F1(0.0), F1(1.0));
+    lenY *= lenY;
+    len += lenY * weight;
+}
+
+void EasuTapCnn(
+    inout F3 accumColor,
+    inout F1 accumWeight,
+    F2 off,
+    F2 dir,
+    F2 scale,
+    F1 lob,
+    F1 clp,
+    F3 c)
+{
+    F2 v;
+    v.x = (off.x * dir.x) + (off.y * dir.y);
+    v.y = (off.x * (-dir.y)) + (off.y * dir.x);
+    v *= scale;
+    F1 d2 = min(dot(v, v), clp);
+    F1 wB = F1(0.4) * d2 - F1(1.0);
+    F1 wA = lob * d2 - F1(1.0);
+    wB *= wB;
+    wA *= wA;
+    wB = F1(1.5625) * wB - F1(0.5625);
+    F1 w = wB * wA;
+    accumColor += c * w;
+    accumWeight += w;
+}
+
+bool HasReversal(float a, float b, float c, float d, float minAmp)
+{
+    float d0 = b - a;
+    float d1 = c - b;
+    float d2 = d - c;
+    bool r01 = (d0 * d1 < 0.0f) && (min(abs(d0), abs(d1)) > minAmp);
+    bool r12 = (d1 * d2 < 0.0f) && (min(abs(d1), abs(d2)) > minAmp);
+    bool r02 = (d0 * d2 < 0.0f) && (min(abs(d0), abs(d2)) > minAmp);
+    return r01 || r12 || r02;
+}
+
 [numthreads(16, 16, 1)]
 void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 {
@@ -157,7 +219,136 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
 
     float3 diff4 = max4 - min4;
     float lrange = max(diff4.r, max(diff4.g, diff4.b));
-    float textGuard = 1.0f - 0.70f * saturate((lrange - 0.55f) * 4.0f);
+
+    // Coherent smooth-sided silhouette hybrid (SLM-cached 12-tap EASU)
+    float easuBlend = 0.0f;
+    [branch]
+    if (lrange > 0.22f && lrange < 0.65f)
+    {
+        F3 eb, ec, ee, eh, ei, el, en, eo;
+        if (useSlm)
+        {
+            int2 ls = base - srcOrigin;
+            eb = sSrc[ls.y - 1][ls.x + 0];
+            ec = sSrc[ls.y - 1][ls.x + 1];
+            ee = sSrc[ls.y + 0][ls.x - 1];
+            eh = sSrc[ls.y + 0][ls.x + 2];
+            ei = sSrc[ls.y + 1][ls.x - 1];
+            el = sSrc[ls.y + 1][ls.x + 2];
+            en = sSrc[ls.y + 2][ls.x + 0];
+            eo = sSrc[ls.y + 2][ls.x + 1];
+        }
+        else
+        {
+            eb = LoadSrcDirect(base + int2( 0, -1), maxSrc);
+            ec = LoadSrcDirect(base + int2( 1, -1), maxSrc);
+            ee = LoadSrcDirect(base + int2(-1,  0), maxSrc);
+            eh = LoadSrcDirect(base + int2( 2,  0), maxSrc);
+            ei = LoadSrcDirect(base + int2(-1,  1), maxSrc);
+            el = LoadSrcDirect(base + int2( 2,  1), maxSrc);
+            en = LoadSrcDirect(base + int2( 0,  2), maxSrc);
+            eo = LoadSrcDirect(base + int2( 1,  2), maxSrc);
+        }
+
+        F3 ef = F3(f);
+        F3 eg = F3(g);
+        F3 ej = F3(j);
+        F3 ek = F3(k);
+
+        F1 bL = FastLumaCnn(eb); F1 cL = FastLumaCnn(ec);
+        F1 eL = FastLumaCnn(ee); F1 fL = FastLumaCnn(ef);
+        F1 gL = FastLumaCnn(eg); F1 hL = FastLumaCnn(eh);
+        F1 iL = FastLumaCnn(ei); F1 jL = FastLumaCnn(ej);
+        F1 kL = FastLumaCnn(ek); F1 lL = FastLumaCnn(el);
+        F1 nL = FastLumaCnn(en); F1 oL = FastLumaCnn(eo);
+
+        float lumaMin2 = min(min(float(fL), float(gL)), min(float(jL), float(kL)));
+        float lumaMax2 = max(max(float(fL), float(gL)), max(float(jL), float(kL)));
+        float lumaRng = max(lumaMax2 - lumaMin2, 1e-3f);
+        float revMinAmp = 0.22f * lumaRng;
+        bool isThinStroke = HasReversal(float(eL), float(fL), float(gL), float(hL), revMinAmp)
+                         || HasReversal(float(iL), float(jL), float(kL), float(lL), revMinAmp)
+                         || HasReversal(float(bL), float(fL), float(jL), float(nL), revMinAmp)
+                         || HasReversal(float(cL), float(gL), float(kL), float(oL), revMinAmp);
+
+        uint smoothPairs =
+              (abs(float(bL - cL)) < 0.09f ? 1u : 0u)
+            + (abs(float(eL - fL)) < 0.09f ? 1u : 0u)
+            + (abs(float(fL - gL)) < 0.09f ? 1u : 0u)
+            + (abs(float(gL - hL)) < 0.09f ? 1u : 0u)
+            + (abs(float(iL - jL)) < 0.09f ? 1u : 0u)
+            + (abs(float(jL - kL)) < 0.09f ? 1u : 0u)
+            + (abs(float(kL - lL)) < 0.09f ? 1u : 0u)
+            + (abs(float(nL - oL)) < 0.09f ? 1u : 0u)
+            + (abs(float(bL - fL)) < 0.09f ? 1u : 0u)
+            + (abs(float(cL - gL)) < 0.09f ? 1u : 0u)
+            + (abs(float(eL - iL)) < 0.09f ? 1u : 0u)
+            + (abs(float(fL - jL)) < 0.09f ? 1u : 0u)
+            + (abs(float(gL - kL)) < 0.09f ? 1u : 0u)
+            + (abs(float(hL - lL)) < 0.09f ? 1u : 0u)
+            + (abs(float(jL - nL)) < 0.09f ? 1u : 0u)
+            + (abs(float(kL - oL)) < 0.09f ? 1u : 0u);
+
+        [branch]
+        if (!isThinStroke && smoothPairs >= 6u)
+        {
+            F2 pH = F2(pp);
+            F1 w00 = (F1(1.0) - pH.x) * (F1(1.0) - pH.y);
+            F1 w10 = pH.x * (F1(1.0) - pH.y);
+            F1 w01 = (F1(1.0) - pH.x) * pH.y;
+            F1 w11 = pH.x * pH.y;
+
+            F2 dir = F2(0.0, 0.0);
+            F1 len = F1(0.0);
+            AccumulateDirCnn(dir, len, w00, bL, eL, fL, gL, jL);
+            AccumulateDirCnn(dir, len, w10, cL, fL, gL, hL, kL);
+            AccumulateDirCnn(dir, len, w01, fL, iL, jL, kL, nL);
+            AccumulateDirCnn(dir, len, w11, gL, jL, kL, lL, oL);
+
+            F1 dirR = dot(dir, dir);
+            bool zro = dirR < F1(1.0 / 32768.0);
+            F1 invDirLen = zro ? F1(1.0) : rsqrt(max(dirR, F1(1e-4)));
+            dir = zro ? F2(1.0, 0.0) : dir * invDirLen;
+
+            float diagFactor = saturate((2.0f * abs(float(dir.x) * float(dir.y)) - 0.12f) * 3.5f);
+            easuBlend = saturate((lrange - 0.22f) * 6.0f) * saturate((float(len) * 0.5f - 0.25f) * 3.0f) * diagFactor;
+            [branch]
+            if (easuBlend > 0.01f)
+            {
+
+                len = len * F1(0.5);
+                len *= len;
+                F1 stretch = (dir.x * dir.x + dir.y * dir.y) / max(abs(dir.x), abs(dir.y));
+                stretch = clamp(stretch, F1(1.0), F1(2.0));
+                F2 scale = F2(F1(1.0) + (stretch - F1(1.0)) * len, F1(1.0) - F1(0.5) * len);
+                F1 lob = F1(0.5) + ((F1(0.25) - F1(0.04)) - F1(0.5)) * len;
+                F1 clp = F1(1.0) / max(lob, F1(0.15));
+
+                F3 accumColor = F3(0.0, 0.0, 0.0);
+                F1 accumWeight = F1(0.0);
+                EasuTapCnn(accumColor, accumWeight, F2( 0.0, -1.0) - pH, dir, scale, lob, clp, eb);
+                EasuTapCnn(accumColor, accumWeight, F2( 1.0, -1.0) - pH, dir, scale, lob, clp, ec);
+                EasuTapCnn(accumColor, accumWeight, F2(-1.0,  0.0) - pH, dir, scale, lob, clp, ee);
+                EasuTapCnn(accumColor, accumWeight, F2( 0.0,  0.0) - pH, dir, scale, lob, clp, ef);
+                EasuTapCnn(accumColor, accumWeight, F2( 1.0,  0.0) - pH, dir, scale, lob, clp, eg);
+                EasuTapCnn(accumColor, accumWeight, F2( 2.0,  0.0) - pH, dir, scale, lob, clp, eh);
+                EasuTapCnn(accumColor, accumWeight, F2(-1.0,  1.0) - pH, dir, scale, lob, clp, ei);
+                EasuTapCnn(accumColor, accumWeight, F2( 0.0,  1.0) - pH, dir, scale, lob, clp, ej);
+                EasuTapCnn(accumColor, accumWeight, F2( 1.0,  1.0) - pH, dir, scale, lob, clp, ek);
+                EasuTapCnn(accumColor, accumWeight, F2( 2.0,  1.0) - pH, dir, scale, lob, clp, el);
+                EasuTapCnn(accumColor, accumWeight, F2( 0.0,  2.0) - pH, dir, scale, lob, clp, en);
+                EasuTapCnn(accumColor, accumWeight, F2( 1.0,  2.0) - pH, dir, scale, lob, clp, eo);
+
+                if (abs(accumWeight) > F1(1e-3))
+                {
+                    float3 easuRgb = clamp(float3(accumColor) / float(accumWeight), min4, max4);
+                    baseRgb = lerp(baseRgb, easuRgb, easuBlend);
+                }
+            }
+        }
+    }
+
+    float textGuard = (1.0f - 0.70f * saturate((lrange - 0.55f) * 4.0f)) * (1.0f - 0.50f * easuBlend);
     float3 outRgb = clamp(baseRgb + res * textGuard, min4, max4);
 
     gOutputTex[dtid.xy] = float4(saturate(outRgb), 1.0f);

@@ -73,7 +73,8 @@ UpscalerConfig ReadConfigFromUi(const AppState& s) {
     cfg.preset = (presetIdx == 1) ? UpscalePreset::FastEasu : UpscalePreset::GameDetailCnn;
 
     int aaIdx = static_cast<int>(SendMessageW(s.aaCombo, CB_GETCURSEL, 0, 0));
-    cfg.aaMode = (aaIdx == 1) ? AntiAliasingMode::Off : AntiAliasingMode::Smaa1x;
+    cfg.aaMode = (aaIdx == 2) ? AntiAliasingMode::Off
+               : ((aaIdx == 1) ? AntiAliasingMode::SmaaFast : AntiAliasingMode::SmaaUltraSafe);
 
     int delayIdx = static_cast<int>(SendMessageW(s.delayCombo, CB_GETCURSEL, 0, 0));
     cfg.scaleDelaySeconds = (delayIdx == 1) ? 3u : ((delayIdx == 2) ? 5u : 0u);
@@ -201,8 +202,9 @@ void CreateChildControls(AppState& s, HWND hwnd) {
     SendMessageW(s.presetCombo, CB_SETCURSEL, 0, 0);
 
     makeCtrl(L"STATIC", L"Anti-Aliasing:", 0, 16, 86, 120, 22, 0);
-    s.aaCombo = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 144, 82, 260, 140, IDC_AA_COMBO);
-    SendMessageW(s.aaCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"SMAA 1x (Default)"));
+    s.aaCombo = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 144, 82, 260, 160, IDC_AA_COMBO);
+    SendMessageW(s.aaCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"SMAA Ultra-Safe (Default)"));
+    SendMessageW(s.aaCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"SMAA Fast"));
     SendMessageW(s.aaCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
     SendMessageW(s.aaCombo, CB_SETCURSEL, 0, 0);
 

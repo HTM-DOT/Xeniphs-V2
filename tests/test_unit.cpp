@@ -500,7 +500,7 @@ void TestSmaa1xBothGpus() {
         CHECK(up.ReadbackLastFrameBGRA(outOff));
 
         UpscalerConfig cfgOn = cfgOff;
-        cfgOn.aaMode = AntiAliasingMode::Smaa1x;
+        cfgOn.aaMode = AntiAliasingMode::SmaaUltraSafe;
         GpuTimingResult tOn{};
         CHECK(up.ProcessFrame(0, tex, srcW, srcH, cfgOn, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, tOn));
         std::vector<uint8_t> outOn16;
@@ -526,6 +526,67 @@ void TestSmaa1xBothGpus() {
         CHECK(maxDelta <= 2);
         CHECK(aaGraysOn > aaGraysOff);
 
+        // Verify Color Edge + 45-deg Diag + 1px Checkerboard Protection
+        std::vector<uint8_t> colorSrc(static_cast<size_t>(srcW) * srcH * 4, 0);
+        for (uint32_t y = 0; y < srcH; ++y) {
+            for (uint32_t x = 0; x < srcW; ++x) {
+                size_t idx = (static_cast<size_t>(y) * srcW + x) * 4;
+                if (x >= 900 && y >= 500) {
+                    // 1px checkerboard block (protected by micro-texture / crossing guard)
+                    uint8_t v = ((x + y) & 1u) ? 230 : 25;
+                    colorSrc[idx + 0] = v; colorSrc[idx + 1] = v; colorSrc[idx + 2] = v; colorSrc[idx + 3] = 255;
+                } else {
+                    // Isoluminant blue vs orange-gold diagonal edge + 45-deg step
+                    bool fg = (y < 360) ? ((static_cast<int>(y) - 180) > static_cast<int>(x) / 4) : (static_cast<int>(y) - 360 > static_cast<int>(x));
+                    if (fg) {
+                        // BGRA: orange-gold ~ luma 0.56
+                        colorSrc[idx + 0] = 35; colorSrc[idx + 1] = 152; colorSrc[idx + 2] = 215; colorSrc[idx + 3] = 255;
+                    } else {
+                        // BGRA: cyan-blue ~ matched luma 0.56
+                        colorSrc[idx + 0] = 235; colorSrc[idx + 1] = 165; colorSrc[idx + 2] = 20; colorSrc[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+        ID3D12Resource* cTex = up.EnsureTestInputTexture(srcW, srcH, colorSrc.data());
+        CHECK(cTex != nullptr);
+        CHECK(up.ProcessFrame(0, cTex, srcW, srcH, cfgOff, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, tOff));
+        std::vector<uint8_t> cOff;
+        CHECK(up.ReadbackLastFrameBGRA(cOff));
+        CHECK(up.ProcessFrame(0, cTex, srcW, srcH, cfgOn, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, tOn));
+        std::vector<uint8_t> cOn;
+        CHECK(up.ReadbackLastFrameBGRA(cOn));
+
+        int colorEdgeBlended = 0;
+        int diag45Blended = 0;
+        double chkDeltaSum = 0.0;
+        uint32_t chkCount = 0;
+        for (uint32_t y = 360; y < 465; ++y) {
+            for (uint32_t x = 400; x < 700; ++x) {
+                size_t idx = (static_cast<size_t>(y) * 1920 + x) * 4;
+                if (std::abs(static_cast<int>(cOn[idx + 2]) - static_cast<int>(cOff[idx + 2])) > 6) ++colorEdgeBlended;
+            }
+        }
+        for (uint32_t y = 615; y < 855; ++y) {
+            for (uint32_t x = 90; x < 300; ++x) {
+                size_t idx = (static_cast<size_t>(y) * 1920 + x) * 4;
+                if (std::abs(static_cast<int>(cOn[idx + 2]) - static_cast<int>(cOff[idx + 2])) > 6) ++diag45Blended;
+            }
+        }
+        for (uint32_t y = 800; y < 950; ++y) {
+            for (uint32_t x = 1400; x < 1750; ++x) {
+                size_t idx = (static_cast<size_t>(y) * 1920 + x) * 4;
+                chkDeltaSum += std::abs(static_cast<int>(cOn[idx]) - static_cast<int>(cOff[idx]));
+                ++chkCount;
+            }
+        }
+        const double chkMeanDelta = chkDeltaSum / std::max<uint32_t>(1, chkCount);
+        CHECK(colorEdgeBlended > 20);
+        CHECK(diag45Blended > 20);
+        CHECK(chkMeanDelta < 12.0);
+
+        tex = up.EnsureTestInputTexture(srcW, srcH, src.data());
+
         // Warmed-up 120-frame isolated SMAA timing
         double sumSmaa = 0.0;
         uint32_t cnt = 0;
@@ -538,12 +599,12 @@ void TestSmaa1xBothGpus() {
         }
         up.WaitIdle();
         const double avgSmaa = sumSmaa / std::max<uint32_t>(1, cnt);
-        std::printf("  [SMAA 1x %s] avg=%.3f ms (budget<=%.2f ms), aaGrays Off=%d -> On=%d, FP16vs32 maxDelta=%d\n",
-            label, avgSmaa, maxSmaaMs, aaGraysOff, aaGraysOn, maxDelta);
+        std::printf("  [SMAA Ultra-Safe %s] avg=%.3f ms (budget<=%.2f ms), aaGrays Off=%d -> On=%d, colorBlended=%d, diag45=%d, chkDelta=%.2f, FP16vs32 maxDelta=%d\n",
+            label, avgSmaa, maxSmaaMs, aaGraysOff, aaGraysOn, colorEdgeBlended, diag45Blended, chkMeanDelta, maxDelta);
         CHECK(avgSmaa > 0.0 && avgSmaa <= maxSmaaMs);
     };
-    runSmaa(GpuPreferenceMode::Auto, "Iris Xe", 0.90);
-    runSmaa(GpuPreferenceMode::DiscreteGpu, "GTX 1650", 0.90);
+    runSmaa(GpuPreferenceMode::Auto, "Iris Xe", 1.20);
+    runSmaa(GpuPreferenceMode::DiscreteGpu, "GTX 1650", 1.20);
 }
 
 void TestGameDetailCnnBothGpus() {
@@ -567,7 +628,7 @@ void TestGameDetailCnnBothGpus() {
 
         UpscalerConfig cfg{};
         cfg.preset = UpscalePreset::GameDetailCnn;
-        cfg.aaMode = AntiAliasingMode::Smaa1x;
+        cfg.aaMode = AntiAliasingMode::SmaaUltraSafe;
         cfg.sharpness = 0.35f;
         cfg.forceFp32 = false;
 

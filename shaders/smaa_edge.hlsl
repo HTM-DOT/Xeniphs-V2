@@ -1,4 +1,4 @@
-// Xeniphs V2 - SMAA 1x Pass 1: Luma Edge Detection (SM 6.2 FP16/FP32)
+// Xeniphs V2 - SMAA Pass 1: Color Edge Detection + Local Contrast Adaptation (SM 6.2 FP16/FP32)
 
 #if defined(USE_FP16) && USE_FP16
 typedef float16_t  F1;
@@ -16,17 +16,23 @@ cbuffer SmaaConstants : register(b0)
     float2 gInvSrcSize;
     float  gThreshold;
     float  gCornerRounding;
-    float2 gPad;
+    uint   gMaxSearchSteps;
+    uint   gFlagsAndDiag;
 };
 
 Texture2D<float4>   gInputTex : register(t0);
 RWTexture2D<float2> gEdgesTex : register(u0);
 
-F1 Luma(int2 p, int2 maxC)
+F3 LoadRgb(int2 p, int2 maxC)
 {
     int2 cp = clamp(p, int2(0, 0), maxC);
-    F3 c = F3(gInputTex.Load(int3(cp, 0)).rgb);
-    return dot(c, F3(F1(0.2126), F1(0.7152), F1(0.0722)));
+    return F3(gInputTex.Load(int3(cp, 0)).rgb);
+}
+
+F1 ColorDelta(F3 a, F3 b)
+{
+    F3 d = abs(a - b);
+    return max(d.r, max(d.g, d.b));
 }
 
 [numthreads(8, 8, 1)]
@@ -38,11 +44,11 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     int2 p = int2(dtid.xy);
     int2 maxC = int2(gSrcSize) - 1;
 
-    F1 L = Luma(p, maxC);
-    F1 Lleft = Luma(p + int2(-1, 0), maxC);
-    F1 Ltop  = Luma(p + int2(0, -1), maxC);
+    F3 C     = LoadRgb(p, maxC);
+    F3 Cleft = LoadRgb(p + int2(-1, 0), maxC);
+    F3 Ctop  = LoadRgb(p + int2(0, -1), maxC);
 
-    F2 delta = abs(F2(L - Lleft, L - Ltop));
+    F2 delta = F2(ColorDelta(C, Cleft), ColorDelta(C, Ctop));
     F1 thresh = F1(gThreshold);
     F2 edges = step(F2(thresh, thresh), delta);
 
@@ -52,33 +58,41 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
         return;
     }
 
-    F1 Lright  = Luma(p + int2(1, 0), maxC);
-    F1 Lbottom = Luma(p + int2(0, 1), maxC);
-    F1 Lleft2  = Luma(p + int2(-2, 0), maxC);
-    F1 Ltop2   = Luma(p + int2(0, -2), maxC);
+    F3 Cright  = LoadRgb(p + int2(1, 0), maxC);
+    F3 Cbottom = LoadRgb(p + int2(0, 1), maxC);
+    F3 Cleft2  = LoadRgb(p + int2(-2, 0), maxC);
+    F3 Ctop2   = LoadRgb(p + int2(0, -2), maxC);
 
-    F2 dNext = abs(F2(L - Lright, L - Lbottom));
-    F2 dPrev = abs(F2(Lleft - Lleft2, Ltop - Ltop2));
-    F2 maxD = max(delta, max(dNext, dPrev));
+    F1 dRight  = ColorDelta(C, Cright);
+    F1 dBottom = ColorDelta(C, Cbottom);
+    F1 dLeft2  = ColorDelta(Cleft, Cleft2);
+    F1 dTop2   = ColorDelta(Ctop, Ctop2);
 
-    // Local contrast adaptation factor = 2.0
-    edges *= step(maxD * F1(0.5), delta);
+    // SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR = 2.0 across full 6-neighbor cross
+    F1 maxDelta = max(max(delta.x, delta.y), max(max(dRight, dBottom), max(dLeft2, dTop2)));
+    edges *= step(maxDelta * F1(0.5), delta);
 
-    // Suppress already-antialiased monotone ramps (2x2 SSAA / DirectWrite) and moderate-contrast
-    // 1px periodic texture spikes (fence mesh, mullions, foliage), while keeping binary 1x edges
-    F2 sCur  = F2(L - Lleft, L - Ltop);
-    F2 sNext = F2(Lright - L, Lbottom - L);
-    F2 sPrev = F2(Lleft - Lleft2, Ltop - Ltop2);
-    bool aaX = ((sCur.x * sNext.x > F1(0.0)) && (abs(sNext.x) > delta.x * F1(0.22))) ||
-               ((sCur.x * sPrev.x > F1(0.0)) && (abs(sPrev.x) > delta.x * F1(0.22)));
-    bool aaY = ((sCur.y * sNext.y > F1(0.0)) && (abs(sNext.y) > delta.y * F1(0.22))) ||
-               ((sCur.y * sPrev.y > F1(0.0)) && (abs(sPrev.y) > delta.y * F1(0.22)));
-    bool spikeX = (delta.x < F1(0.55)) &&
-                  (((sCur.x * sNext.x < F1(0.0)) && (abs(sNext.x) > delta.x * F1(0.65))) ||
-                   ((sCur.x * sPrev.x < F1(0.0)) && (abs(sPrev.x) > delta.x * F1(0.65))));
-    bool spikeY = (delta.y < F1(0.55)) &&
-                  (((sCur.y * sNext.y < F1(0.0)) && (abs(sNext.y) > delta.y * F1(0.65))) ||
-                   ((sCur.y * sPrev.y < F1(0.0)) && (abs(sPrev.y) > delta.y * F1(0.65))));
+    // Preserve already-antialiased monotone color ramps (2x2 SSAA / DirectWrite) and moderate-contrast
+    // 1px periodic texture spikes (fence mesh, mullions, foliage), while keeping aliased game edges
+    F3 vCurX  = C - Cleft;
+    F3 vNextX = Cright - C;
+    F3 vPrevX = Cleft - Cleft2;
+    F1 invNX  = rcp(max(dot(vCurX, vCurX), F1(1e-4)));
+    F1 pNextX = dot(vCurX, vNextX) * invNX;
+    F1 pPrevX = dot(vCurX, vPrevX) * invNX;
+
+    F3 vCurY  = C - Ctop;
+    F3 vNextY = Cbottom - C;
+    F3 vPrevY = Ctop - Ctop2;
+    F1 invNY  = rcp(max(dot(vCurY, vCurY), F1(1e-4)));
+    F1 pNextY = dot(vCurY, vNextY) * invNY;
+    F1 pPrevY = dot(vCurY, vPrevY) * invNY;
+
+    bool aaX = (pNextX > F1(0.10)) || (pPrevX > F1(0.10));
+    bool aaY = (pNextY > F1(0.10)) || (pPrevY > F1(0.10));
+    bool spikeX = (delta.x < F1(0.46)) && ((pNextX < F1(-0.30)) || (pPrevX < F1(-0.30)));
+    bool spikeY = (delta.y < F1(0.46)) && ((pNextY < F1(-0.30)) || (pPrevY < F1(-0.30)));
+
     if (aaX || spikeX) edges.x = F1(0.0);
     if (aaY || spikeY) edges.y = F1(0.0);
 

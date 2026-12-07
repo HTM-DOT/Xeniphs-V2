@@ -236,14 +236,14 @@ void UpscaleSession::WorkerMain(HWND targetHwnd, UpscalerConfig initialCfg, HWND
             const size_t p99Idx = static_cast<size_t>(std::min<uint32_t>(ringCount - 1, static_cast<uint32_t>(0.99 * (ringCount - 1))));
             const double p99Ms = sortedRing[p99Idx];
 
-            const char* modeTag = (cfg.preset == UpscalePreset::GameDetailCnn)
-                ? ((cfg.aaMode == AntiAliasingMode::Smaa1x) ? "CNN+SMAA" : "CNN")
-                : ((cfg.aaMode == AntiAliasingMode::Smaa1x) ? "EASU+SMAA" : "EASU");
+            const char* aaTag = (cfg.aaMode == AntiAliasingMode::SmaaUltraSafe) ? "+SMAA"
+                              : ((cfg.aaMode == AntiAliasingMode::SmaaFast) ? "+SMAA-F" : "");
+            std::string modeTag = std::string(cfg.preset == UpscalePreset::GameDetailCnn ? "CNN" : "EASU") + aaTag;
 
             std::snprintf(hudBuf, sizeof(hudBuf), "%s %s %s | %5.1f FPS | GPU %.2fms | p99 %.2fms",
                 shortAdapter.c_str(),
                 (upscaler.SupportsNativeFp16() && !cfg.forceFp32) ? "FP16" : "FP32",
-                modeTag,
+                modeTag.c_str(),
                 fps,
                 timing.gpuUpscaleMs,
                 p99Ms);
