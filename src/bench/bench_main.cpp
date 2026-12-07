@@ -47,12 +47,12 @@ struct MmcssGuard {
 
 std::vector<uint32_t> BuildEvalFrames(uint32_t totalFrames) {
     std::vector<uint32_t> eval;
-    const uint32_t quarter = std::max<uint32_t>(1, totalFrames / 4);
-    const uint32_t perCat = std::min<uint32_t>(12, quarter);
-    for (uint32_t s = 0; s < 4; ++s) {
-        const uint32_t base = s * quarter;
+    const uint32_t bucket = std::max<uint32_t>(1, totalFrames / 6);
+    const uint32_t perCat = std::min<uint32_t>(10, bucket);
+    for (uint32_t s = 0; s < 6; ++s) {
+        const uint32_t base = s * bucket;
         for (uint32_t k = 0; k < perCat; ++k) {
-            uint32_t f = base + (k * quarter) / perCat + std::min<uint32_t>(2, quarter / 4);
+            uint32_t f = base + (k * bucket) / perCat + std::min<uint32_t>(1, bucket / 4);
             if (f >= totalFrames) f = totalFrames - 1;
             eval.push_back(f);
         }
@@ -61,25 +61,25 @@ std::vector<uint32_t> BuildEvalFrames(uint32_t totalFrames) {
 }
 
 std::vector<uint32_t> BuildHeroFrames(uint32_t totalFrames) {
-    const uint32_t q = std::max<uint32_t>(1, totalFrames / 4);
+    const uint32_t b = std::max<uint32_t>(1, totalFrames / 6);
     auto clampF = [&](uint32_t f) { return std::min<uint32_t>(f, totalFrames - 1); };
     return {
-        clampF(0 * q + q / 4),          // 0: Motion pan
-        clampF(0 * q + (3 * q) / 4),    // 1: Motion rotating star
-        clampF(1 * q + q / 2),          // 2: 3D Shapes
-        clampF(2 * q + q / 3),          // 3: Letters dark
-        clampF(2 * q + (2 * q) / 3),    // 4: Letters light
-        clampF(3 * q + q / 2),          // 5: Numbers HUD + dials
+        clampF(0 * b + b / 2), // 0: Motion
+        clampF(1 * b + b / 2), // 1: 3D Shapes
+        clampF(2 * b + b / 2), // 2: Letters
+        clampF(3 * b + b / 2), // 3: Numbers
+        clampF(4 * b + b / 2), // 4: Distant Detail
+        clampF(5 * b + b / 2), // 5: Aliasing Stress
     };
 }
 
 std::vector<uint32_t> BuildClipFrames(uint32_t totalFrames) {
-    // 45 consecutive frames per scenario = 180 frames (3.0 s @ 60 Hz)
+    // 30 consecutive frames per scenario across 6 scenarios = 180 frames (3.0 s @ 60 Hz)
     std::vector<uint32_t> clip;
-    const uint32_t q = std::max<uint32_t>(1, totalFrames / 4);
-    const uint32_t count = std::min<uint32_t>(45, q);
-    for (uint32_t s = 0; s < 4; ++s) {
-        uint32_t start = s * q + std::min<uint32_t>(q / 5, q > count ? q - count : 0);
+    const uint32_t b = std::max<uint32_t>(1, totalFrames / 6);
+    const uint32_t count = std::min<uint32_t>(30, b);
+    for (uint32_t s = 0; s < 6; ++s) {
+        uint32_t start = s * b + std::min<uint32_t>(b / 5, b > count ? b - count : 0);
         for (uint32_t k = 0; k < count; ++k) {
             clip.push_back(std::min<uint32_t>(start + k, totalFrames - 1));
         }
@@ -207,23 +207,33 @@ bool RunLive60HzUpscaleMode(
     IDXGIAdapter1* upscaleAdapter,
     const AdapterInfo& upscaleInfo,
     const std::string& outDir,
+    const std::string& subDir,
     uint32_t totalFrames,
+    UpscalePreset preset,
+    AntiAliasingMode aaMode,
     float sharpness,
+    bool evalOnly,
     const std::vector<uint32_t>& evalFrames,
     const std::vector<uint32_t>& heroFrames,
     const std::vector<uint32_t>& clipFrames,
     bool dumpClip)
 {
-    std::printf("[Mode %s] %s -> 1920x1080 @ 60 Hz on %s...\n",
-        modeTag.c_str(),
+    const char* presetName = (preset == UpscalePreset::GameDetailCnn) ? "cnn" : "fast";
+    const char* aaName = (aaMode == AntiAliasingMode::Smaa1x) ? "smaa1x" : "off";
+    std::printf("[Mode %s/%s] %s (%s + %s) -> 1920x1080 @ 60 Hz on %s%s...\n",
+        modeTag.c_str(), subDir.c_str(),
         isDualGpuCrossAdapter ? "Dual-GPU (GTX 1650 -> Iris Xe)" : "Single-GPU (GTX 1650)",
-        WideToUtf8(upscaleInfo.description).c_str());
+        presetName, aaName,
+        WideToUtf8(upscaleInfo.description).c_str(),
+        evalOnly ? " [eval-only]" : "");
 
     OverlayWindow overlay;
-    if (!overlay.Create(nullptr)) return false;
+    if (!evalOnly) {
+        if (!overlay.Create(nullptr)) return false;
+    }
 
     D3D12Upscaler upscaler;
-    if (!upscaler.Init(upscaleAdapter, upscaleInfo, overlay.Width(), overlay.Height(), overlay.Hwnd(), true)) {
+    if (!upscaler.Init(upscaleAdapter, upscaleInfo, 1920, 1080, evalOnly ? nullptr : overlay.Hwnd(), true)) {
         return false;
     }
 
@@ -270,12 +280,14 @@ bool RunLive60HzUpscaleMode(
     }
 
     UpscalerConfig cfg{};
+    cfg.preset = preset;
+    cfg.aaMode = aaMode;
     cfg.sharpness = sharpness;
     cfg.aspectRatioLock = true;
     cfg.showHud = false;
     cfg.forceFp32 = false;
 
-    auto stepPipeline = [&](uint32_t fIdx, bool present, bool readback, double& outGpuMs, double& outCopyMs, double& outLocalMB, double& outSharedMB) -> bool {
+    auto stepPipeline = [&](uint32_t fIdx, bool present, bool readback, double& outGpuMs, double& outSmaaMs, double& outCopyMs, double& outLocalMB, double& outSharedMB) -> bool {
         if (!renderer.RenderFrame(fIdx, totalFrames)) return false;
         ComPtr<ID3D11DeviceContext> ctx;
         renderer.D3D11Device()->GetImmediateContext(&ctx);
@@ -304,164 +316,189 @@ bool RunLive60HzUpscaleMode(
             return false;
         }
         outGpuMs = gt.gpuUpscaleMs;
+        outSmaaMs = gt.smaaMs;
         outLocalMB = gt.localMemMB;
         outSharedMB = gt.sharedMemMB;
         return true;
     };
 
-    // Warmup 40 frames across ALL 4 scenarios so D2D/DirectWrite glyph caches & shaders are hot before f=0
-    LARGE_INTEGER qpf{};
-    QueryPerformanceFrequency(&qpf);
-    const double qpcMs = 1000.0 / static_cast<double>(std::max<LONGLONG>(1, qpf.QuadPart));
-    const uint32_t quarter = std::max<uint32_t>(1, totalFrames / 4);
+    if (!evalOnly) {
+        // Warmup 48 frames across ALL 6 scenarios so D2D/DirectWrite glyph caches & shaders are hot before f=0
+        LARGE_INTEGER qpf{};
+        QueryPerformanceFrequency(&qpf);
+        const double qpcMs = 1000.0 / static_cast<double>(std::max<LONGLONG>(1, qpf.QuadPart));
+        const uint32_t bucket = std::max<uint32_t>(1, totalFrames / 6);
 
-    LARGE_INTEGER w0{}, w1{};
-    for (int w = 0; w < 40; ++w) {
-        if (w == 16) QueryPerformanceCounter(&w0);
-        overlay.PumpMessages();
-        WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
-        const uint32_t warmFrame = std::min<uint32_t>((static_cast<uint32_t>(w) % 4) * quarter, totalFrames - 1);
-        double g = 0, c = 0, lm = 0, sm = 0;
-        if (!stepPipeline(warmFrame, true, false, g, c, lm, sm)) return false;
-    }
-    QueryPerformanceCounter(&w1);
-    const double warmupAvgMs = (static_cast<double>(w1.QuadPart - w0.QuadPart) * qpcMs) / 24.0;
-    const bool useExplicitVBlank = (warmupAvgMs < 12.0) && (dxgiOutput != nullptr);
-    std::printf("  [Mode %s] warmup avg=%.2f ms/frame -> pacer=%s\n",
-        modeTag.c_str(), warmupAvgMs, useExplicitVBlank ? "WaitForVBlank+DComp" : "WaitableSwapChain+Present(1,0)");
-
-    // Pass 1: Pure real-time 60 Hz timed run (ZERO disk I/O inside this loop!)
-    FrameMetricsRecorder recorder;
-    recorder.Reserve(totalFrames);
-    std::vector<double> hwPresentIntervals;
-    hwPresentIntervals.reserve(totalFrames);
-    ProcessCpuMonitor cpuMon;
-
-    // Align prevTick cleanly on a VBlank wakeup after 2 flush frames
-    for (int a = 0; a < 2; ++a) {
-        overlay.PumpMessages();
-        double g = 0, c = 0, lm = 0, sm = 0;
-        if (!stepPipeline(0, true, false, g, c, lm, sm)) return false;
-        if (useExplicitVBlank) dxgiOutput->WaitForVBlank();
-        else WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
-    }
-    LARGE_INTEGER prevTick{};
-    QueryPerformanceCounter(&prevTick);
-    int64_t lastSyncQpc = 0;
-    uint32_t lastSyncRef = 0;
-    upscaler.QueryLastPresentSyncQpc(lastSyncQpc, lastSyncRef);
-
-    for (uint32_t f = 0; f < totalFrames; ++f) {
-        overlay.PumpMessages();
-
-        double gpuMs = 0.0, copyMs = 0.0, localMB = 0.0, sharedMB = 0.0;
-        if (!stepPipeline(f, true, false, gpuMs, copyMs, localMB, sharedMB)) return false;
-
-        if (useExplicitVBlank) {
-            dxgiOutput->WaitForVBlank();
-        } else {
+        LARGE_INTEGER w0{}, w1{};
+        for (int w = 0; w < 48; ++w) {
+            if (w == 18) QueryPerformanceCounter(&w0);
+            overlay.PumpMessages();
             WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
+            const uint32_t warmFrame = std::min<uint32_t>((static_cast<uint32_t>(w) % 6) * bucket, totalFrames - 1);
+            double g = 0, smaa = 0, c = 0, lm = 0, sm = 0;
+            if (!stepPipeline(warmFrame, true, false, g, smaa, c, lm, sm)) return false;
         }
+        QueryPerformanceCounter(&w1);
+        const double warmupAvgMs = (static_cast<double>(w1.QuadPart - w0.QuadPart) * qpcMs) / 30.0;
+        const bool useExplicitVBlank = (warmupAvgMs < 12.0) && (dxgiOutput != nullptr);
+        std::printf("  [Mode %s] warmup avg=%.2f ms/frame -> pacer=%s\n",
+            modeTag.c_str(), warmupAvgMs, useExplicitVBlank ? "WaitForVBlank+DComp" : "WaitableSwapChain+Present(1,0)");
 
-        LARGE_INTEGER now{};
-        QueryPerformanceCounter(&now);
-        const double dtMs = static_cast<double>(now.QuadPart - prevTick.QuadPart) * qpcMs;
-        prevTick = now;
+        // Pass 1: Pure real-time 60 Hz timed run (ZERO disk I/O inside this loop!)
+        FrameMetricsRecorder recorder;
+        recorder.Reserve(totalFrames);
+        std::vector<double> hwPresentIntervals;
+        hwPresentIntervals.reserve(totalFrames);
+        ProcessCpuMonitor cpuMon;
 
-        int64_t sq = 0;
-        uint32_t sr = 0;
-        if (upscaler.QueryLastPresentSyncQpc(sq, sr) && sr > lastSyncRef) {
-            if (lastSyncQpc > 0 && sq > lastSyncQpc) {
-                hwPresentIntervals.push_back(static_cast<double>(sq - lastSyncQpc) * qpcMs);
+        // Align prevTick cleanly on a VBlank wakeup after 2 flush frames
+        for (int a = 0; a < 2; ++a) {
+            overlay.PumpMessages();
+            double g = 0, smaa = 0, c = 0, lm = 0, sm = 0;
+            if (!stepPipeline(0, true, false, g, smaa, c, lm, sm)) return false;
+            if (useExplicitVBlank) dxgiOutput->WaitForVBlank();
+            else WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
+        }
+        LARGE_INTEGER prevTick{};
+        QueryPerformanceCounter(&prevTick);
+        int64_t lastSyncQpc = 0;
+        uint32_t lastSyncRef = 0;
+        upscaler.QueryLastPresentSyncQpc(lastSyncQpc, lastSyncRef);
+
+        double sumSmaaMs = 0.0;
+        uint32_t smaaCount = 0;
+
+        for (uint32_t f = 0; f < totalFrames; ++f) {
+            overlay.PumpMessages();
+
+            double gpuMs = 0.0, smaaMs = 0.0, copyMs = 0.0, localMB = 0.0, sharedMB = 0.0;
+            if (!stepPipeline(f, true, false, gpuMs, smaaMs, copyMs, localMB, sharedMB)) return false;
+
+            if (useExplicitVBlank) {
+                dxgiOutput->WaitForVBlank();
+            } else {
+                WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
             }
-            lastSyncQpc = sq;
-            lastSyncRef = sr;
+
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            const double dtMs = static_cast<double>(now.QuadPart - prevTick.QuadPart) * qpcMs;
+            prevTick = now;
+
+            int64_t sq = 0;
+            uint32_t sr = 0;
+            if (upscaler.QueryLastPresentSyncQpc(sq, sr) && sr > lastSyncRef) {
+                if (lastSyncQpc > 0 && sq > lastSyncQpc) {
+                    hwPresentIntervals.push_back(static_cast<double>(sq - lastSyncQpc) * qpcMs);
+                }
+                lastSyncQpc = sq;
+                lastSyncRef = sr;
+            }
+
+            if (smaaMs > 0.0) {
+                sumSmaaMs += smaaMs;
+                ++smaaCount;
+            }
+
+            FrameTimingSample sample{};
+            sample.frameIndex = f;
+            sample.frameTimeMs = dtMs;
+            sample.gpuUpscaleMs = gpuMs;
+            sample.crossGpuCopyMs = copyMs;
+            sample.localMemMB = localMB;
+            sample.sharedMemMB = sharedMB;
+            sample.cpuPercent = ((f & 15) == 0) ? cpuMon.SamplePercent() : (recorder.Count() > 0 ? recorder.Samples().back().cpuPercent : 0.0);
+            recorder.Record(sample);
         }
 
-        FrameTimingSample sample{};
-        sample.frameIndex = f;
-        sample.frameTimeMs = dtMs;
-        sample.gpuUpscaleMs = gpuMs;
-        sample.crossGpuCopyMs = copyMs;
-        sample.localMemMB = localMB;
-        sample.sharedMemMB = sharedMB;
-        sample.cpuPercent = ((f & 15) == 0) ? cpuMon.SamplePercent() : (recorder.Count() > 0 ? recorder.Samples().back().cpuPercent : 0.0);
-        recorder.Record(sample);
-    }
+        upscaler.WaitIdle();
+        bridge.WaitIdle();
 
-    upscaler.WaitIdle();
-    bridge.WaitIdle();
+        const double avgSmaaMs = (smaaCount > 0) ? (sumSmaaMs / static_cast<double>(smaaCount)) : 0.0;
+        recorder.WriteCsv(outDir + "/" + subDir + "_perf.csv");
+        const std::string jsonPath = outDir + "/" + subDir + "_perf.json";
+        recorder.WriteJson(jsonPath, modeTag,
+            WideToUtf8(upscaleInfo.description), upscaler.SupportsNativeFp16() && !cfg.forceFp32);
 
-    const std::string tagLower = (modeTag == "B") ? "igpu" : "dgpu";
-    recorder.WriteCsv(outDir + "/" + tagLower + "_perf.csv");
-    const std::string jsonPath = outDir + "/" + tagLower + "_perf.json";
-    recorder.WriteJson(jsonPath, modeTag,
-        WideToUtf8(upscaleInfo.description), upscaler.SupportsNativeFp16() && !cfg.forceFp32);
-
-    // Append DXGI hardware SyncQPCTime summary if available
-    double hwAvg = 0.0, hwP99 = 0.0, hwMax = 0.0;
-    uint32_t hwOver20 = 0;
-    if (!hwPresentIntervals.empty()) {
-        double hwSum = 0.0;
-        for (double v : hwPresentIntervals) {
-            hwSum += v;
-            if (v > hwMax) hwMax = v;
-            if (v > 20.0) ++hwOver20;
+        double hwAvg = 0.0, hwP99 = 0.0, hwMax = 0.0;
+        uint32_t hwOver20 = 0;
+        if (!hwPresentIntervals.empty()) {
+            double hwSum = 0.0;
+            for (double v : hwPresentIntervals) {
+                hwSum += v;
+                if (v > hwMax) hwMax = v;
+                if (v > 20.0) ++hwOver20;
+            }
+            hwAvg = hwSum / static_cast<double>(hwPresentIntervals.size());
+            std::sort(hwPresentIntervals.begin(), hwPresentIntervals.end());
+            const size_t pIdx = static_cast<size_t>(std::min<size_t>(hwPresentIntervals.size() - 1,
+                static_cast<size_t>(0.99 * static_cast<double>(hwPresentIntervals.size() - 1))));
+            hwP99 = hwPresentIntervals[pIdx];
         }
-        hwAvg = hwSum / static_cast<double>(hwPresentIntervals.size());
-        std::sort(hwPresentIntervals.begin(), hwPresentIntervals.end());
-        const size_t pIdx = static_cast<size_t>(std::min<size_t>(hwPresentIntervals.size() - 1,
-            static_cast<size_t>(0.99 * static_cast<double>(hwPresentIntervals.size() - 1))));
-        hwP99 = hwPresentIntervals[pIdx];
 
-        // Inject hardware sync fields cleanly before final closing brace
-        FILE* jf = nullptr;
-        if (fopen_s(&jf, jsonPath.c_str(), "r") == 0 && jf) {
-            std::string body;
-            char buf[512];
-            while (std::fgets(buf, sizeof(buf), jf)) body += buf;
-            std::fclose(jf);
-            size_t closePos = body.rfind('}');
-            if (closePos != std::string::npos) {
-                size_t lastNl = body.rfind('\n', closePos > 0 ? closePos - 1 : 0);
-                if (lastNl != std::string::npos) {
-                    char extra[512]{};
-                    std::snprintf(extra, sizeof(extra),
-                        ",\n  \"hw_present_samples\": %zu,\n"
-                        "  \"hw_present_avg_ms\": %.4f,\n"
-                        "  \"hw_present_p99_ms\": %.4f,\n"
-                        "  \"hw_present_max_ms\": %.4f,\n"
-                        "  \"hw_present_over_20ms\": %u\n}\n",
-                        hwPresentIntervals.size(), hwAvg, hwP99, hwMax, hwOver20);
-                    body.replace(lastNl, body.size() - lastNl, extra);
-                    if (fopen_s(&jf, jsonPath.c_str(), "w") == 0 && jf) {
-                        std::fwrite(body.data(), 1, body.size(), jf);
-                        std::fclose(jf);
+        // Inject preset, aa_mode, smaa_ms_avg, and DXGI hardware SyncQPCTime summary before final '}'
+        {
+            FILE* jf = nullptr;
+            if (fopen_s(&jf, jsonPath.c_str(), "r") == 0 && jf) {
+                std::string body;
+                char buf[512];
+                while (std::fgets(buf, sizeof(buf), jf)) body += buf;
+                std::fclose(jf);
+                size_t closePos = body.rfind('}');
+                if (closePos != std::string::npos) {
+                    size_t lastNl = body.rfind('\n', closePos > 0 ? closePos - 1 : 0);
+                    if (lastNl != std::string::npos) {
+                        char extra[768]{};
+                        std::snprintf(extra, sizeof(extra),
+                            ",\n  \"preset\": \"%s\",\n"
+                            "  \"aa_mode\": \"%s\",\n"
+                            "  \"smaa_ms_avg\": %.4f,\n"
+                            "  \"hw_present_samples\": %zu,\n"
+                            "  \"hw_present_avg_ms\": %.4f,\n"
+                            "  \"hw_present_p99_ms\": %.4f,\n"
+                            "  \"hw_present_max_ms\": %.4f,\n"
+                            "  \"hw_present_over_20ms\": %u\n}\n",
+                            presetName, aaName, avgSmaaMs,
+                            hwPresentIntervals.size(), hwAvg, hwP99, hwMax, hwOver20);
+                        body.replace(lastNl, body.size() - lastNl, extra);
+                        if (fopen_s(&jf, jsonPath.c_str(), "w") == 0 && jf) {
+                            std::fwrite(body.data(), 1, body.size(), jf);
+                            std::fclose(jf);
+                        }
                     }
                 }
             }
         }
+
+        const PerfSummary sum = recorder.ComputeSummary();
+        std::printf("  [Mode %s] FPS=%.2f | avg=%.2f ms | p99=%.2f ms | max=%.2f ms | >20ms=%u | hwP99=%.2f ms (hw>20=%u) | GPU=%.3f ms (smaa=%.3f ms) | copy=%.3f ms | mem=%.1f MB\n",
+            modeTag.c_str(), sum.avgFps, sum.avgFrameTimeMs, sum.p99FrameTimeMs, sum.maxFrameTimeMs,
+            sum.framesOver20Ms, hwP99, hwOver20, sum.avgGpuUpscaleMs, avgSmaaMs, sum.avgCrossGpuCopyMs, sum.peakTotalGpuMemMB);
+    } else {
+        // Quick warmup across 6 scenarios for clean D2D/shader caches in eval-only mode
+        const uint32_t bucket = std::max<uint32_t>(1, totalFrames / 6);
+        for (int w = 0; w < 6; ++w) {
+            const uint32_t warmFrame = std::min<uint32_t>(static_cast<uint32_t>(w) * bucket, totalFrames - 1);
+            double g = 0, smaa = 0, c = 0, lm = 0, sm = 0;
+            if (!stepPipeline(warmFrame, false, false, g, smaa, c, lm, sm)) return false;
+        }
+        upscaler.WaitIdle();
     }
 
-    const PerfSummary sum = recorder.ComputeSummary();
-    std::printf("  [Mode %s] FPS=%.2f | avg=%.2f ms | p99=%.2f ms | max=%.2f ms | >20ms=%u | hwP99=%.2f ms (hw>20=%u) | GPU=%.3f ms | copy=%.3f ms | mem=%.1f MB\n",
-        modeTag.c_str(), sum.avgFps, sum.avgFrameTimeMs, sum.p99FrameTimeMs, sum.maxFrameTimeMs,
-        sum.framesOver20Ms, hwP99, hwOver20, sum.avgGpuUpscaleMs, sum.avgCrossGpuCopyMs, sum.peakTotalGpuMemMB);
-
     // Pass 2: Deterministic frame-aligned PNG dumps for accuracy & critic (exact same pipeline, zero impact on Pass 1 timing)
-    const std::string imgDir = outDir + "/" + tagLower;
+    const std::string imgDir = outDir + "/" + subDir;
     for (uint32_t f = 0; f < totalFrames; ++f) {
         const bool need = ContainsFrame(evalFrames, f) || ContainsFrame(heroFrames, f) || (dumpClip && ContainsFrame(clipFrames, f));
         if (!need) continue;
-        double g = 0, c = 0, lm = 0, sm = 0;
-        if (!stepPipeline(f, false, true, g, c, lm, sm)) return false;
+        double g = 0, smaa = 0, c = 0, lm = 0, sm = 0;
+        if (!stepPipeline(f, false, true, g, smaa, c, lm, sm)) return false;
         SaveEvalPngs(upscaler, f, imgDir, evalFrames, heroFrames, clipFrames, dumpClip);
     }
 
     bridge.Shutdown();
     renderer.Shutdown();
     upscaler.Shutdown();
-    overlay.Destroy();
+    if (!evalOnly) overlay.Destroy();
     return true;
 }
 
@@ -584,17 +621,28 @@ int main(int argc, char** argv) {
 
     std::string outDir = "bench_out";
     std::string mode = "all";
+    std::string presetStr = "cnn";
+    std::string aaStr = "smaa";
+    std::string subDirOverride;
     uint32_t totalFrames = 3600;
     float sharpness = 0.35f;
+    bool evalOnly = false;
     bool requireWgc = false;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) outDir = argv[++i];
         else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc) mode = argv[++i];
+        else if (std::strcmp(argv[i], "--preset") == 0 && i + 1 < argc) presetStr = argv[++i];
+        else if (std::strcmp(argv[i], "--aa") == 0 && i + 1 < argc) aaStr = argv[++i];
+        else if (std::strcmp(argv[i], "--subdir") == 0 && i + 1 < argc) subDirOverride = argv[++i];
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) totalFrames = static_cast<uint32_t>(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--sharpness") == 0 && i + 1 < argc) sharpness = static_cast<float>(std::atof(argv[++i]));
+        else if (std::strcmp(argv[i], "--eval-only") == 0) evalOnly = true;
         else if (std::strcmp(argv[i], "--require-wgc") == 0) requireWgc = true;
     }
+
+    const UpscalePreset preset = (presetStr == "fast") ? UpscalePreset::FastEasu : UpscalePreset::GameDetailCnn;
+    const AntiAliasingMode aaMode = (aaStr == "off") ? AntiAliasingMode::Off : AntiAliasingMode::Smaa1x;
 
     ComPtr<IDXGIAdapter1> igpu, dgpu;
     AdapterInfo iInfo{}, dInfo{};
@@ -614,13 +662,16 @@ int main(int argc, char** argv) {
         if (!RunNativeMode(dgpu.Get(), outDir, totalFrames, evalFrames, heroFrames, clipFrames)) return 2;
     }
     if (mode == "all" || mode == "igpu") {
-        if (!RunLive60HzUpscaleMode("B", true, dgpu.Get(), igpu.Get(), iInfo, outDir, totalFrames, sharpness,
-            evalFrames, heroFrames, clipFrames, true)) return 3;
+        const std::string sub = subDirOverride.empty() ? "igpu" : subDirOverride;
+        const bool dumpClip = (sub == "igpu" || sub == "fast");
+        if (!RunLive60HzUpscaleMode("B", true, dgpu.Get(), igpu.Get(), iInfo, outDir, sub, totalFrames,
+            preset, aaMode, sharpness, evalOnly, evalFrames, heroFrames, clipFrames, dumpClip)) return 3;
     }
     if (mode == "all" || mode == "dgpu") {
-        if (mode == "all") Sleep(5000);
-        if (!RunLive60HzUpscaleMode("C", false, dgpu.Get(), dgpu.Get(), dInfo, outDir, totalFrames, sharpness,
-            evalFrames, heroFrames, clipFrames, false)) return 4;
+        if (mode == "all" && !evalOnly) Sleep(5000);
+        const std::string sub = subDirOverride.empty() ? "dgpu" : subDirOverride;
+        if (!RunLive60HzUpscaleMode("C", false, dgpu.Get(), dgpu.Get(), dInfo, outDir, sub, totalFrames,
+            preset, aaMode, sharpness, evalOnly, evalFrames, heroFrames, clipFrames, false)) return 4;
     }
     if (mode == "all" || mode == "wgc") {
         if (!RunModeD_WgcLiveCheck(igpu.Get(), iInfo, dgpu.Get(), outDir, requireWgc)) return 5;

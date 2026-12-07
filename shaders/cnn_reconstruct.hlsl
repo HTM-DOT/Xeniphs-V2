@@ -1,4 +1,4 @@
-// Xeniphs V2 - Game Detail CNN Reconstruction (1080p groupshared Catmull-Rom + 12->3 Phase-Aware Residual)
+// Xeniphs V2 - Game Detail CNN Reconstruction (1080p groupshared 4x4 Lanczos2 Base + C^0 8->3 Residual)
 #include "cnn_common.hlsli"
 
 Texture2D<float4>   gSrcTex    : register(t0);
@@ -8,14 +8,13 @@ RWTexture2D<float4> gOutputTex : register(u0);
 groupshared F3 sSrc[20][20];
 groupshared F4 sFeat[18][18];
 
-void CatmullRomWeights(float t, out float w0, out float w1, out float w2, out float w3)
+float Lanczos2Weight(float x)
 {
-    float t2 = t * t;
-    float t3 = t2 * t;
-    w0 = -0.5f * t3 + 1.0f * t2 - 0.5f * t;
-    w1 =  1.5f * t3 - 2.5f * t2 + 1.0f;
-    w2 = -1.5f * t3 + 2.0f * t2 + 0.5f * t;
-    w3 =  0.5f * t3 - 0.5f * t2;
+    float ax = abs(x);
+    if (ax < 1e-5f) return 1.0f;
+    if (ax >= 2.0f) return 0.0f;
+    float pix = 3.14159265f * ax;
+    return (sin(pix) * sin(0.5f * pix)) / (0.5f * pix * pix);
 }
 
 F3 LoadSrcDirect(int2 p, int2 maxSrc)
@@ -67,31 +66,50 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
 
     float2 srcCoord = (float2(dtid.xy) + 0.5f) * gSrcOverDst - 0.5f;
     int2 base = int2(floor(srcCoord));
-    float2 f = srcCoord - float2(base);
+    float2 pp = srcCoord - float2(base);
 
-    float wx0, wx1, wx2, wx3;
-    float wy0, wy1, wy2, wy3;
-    CatmullRomWeights(f.x, wx0, wx1, wx2, wx3);
-    CatmullRomWeights(f.y, wy0, wy1, wy2, wy3);
+    float4 wx = float4(
+        Lanczos2Weight(pp.x + 1.0f),
+        Lanczos2Weight(pp.x),
+        Lanczos2Weight(1.0f - pp.x),
+        Lanczos2Weight(2.0f - pp.x));
+    wx /= max(wx.x + wx.y + wx.z + wx.w, 1e-5f);
 
-    float3 c00, c10, c01, c11, catmull;
+    float4 wy = float4(
+        Lanczos2Weight(pp.y + 1.0f),
+        Lanczos2Weight(pp.y),
+        Lanczos2Weight(1.0f - pp.y),
+        Lanczos2Weight(2.0f - pp.y));
+    wy /= max(wy.x + wy.y + wy.z + wy.w, 1e-5f);
+
+    float3 lanczosBase = float3(0.0f, 0.0f, 0.0f);
+    float3 f = float3(0.0f, 0.0f, 0.0f);
+    float3 g = float3(0.0f, 0.0f, 0.0f);
+    float3 j = float3(0.0f, 0.0f, 0.0f);
+    float3 k = float3(0.0f, 0.0f, 0.0f);
     float4 f00, f10, f01, f11;
 
     if (useSlm)
     {
         int2 ls = base - srcOrigin;
-        c00 = float3(sSrc[ls.y + 0][ls.x + 0]);
-        c10 = float3(sSrc[ls.y + 0][ls.x + 1]);
-        c01 = float3(sSrc[ls.y + 1][ls.x + 0]);
-        c11 = float3(sSrc[ls.y + 1][ls.x + 1]);
-
-        float3 rM1 = float3(sSrc[ls.y - 1][ls.x - 1]) * wx0 + float3(sSrc[ls.y - 1][ls.x + 0]) * wx1
-                   + float3(sSrc[ls.y - 1][ls.x + 1]) * wx2 + float3(sSrc[ls.y - 1][ls.x + 2]) * wx3;
-        float3 r0  = float3(sSrc[ls.y + 0][ls.x - 1]) * wx0 + c00 * wx1 + c10 * wx2 + float3(sSrc[ls.y + 0][ls.x + 2]) * wx3;
-        float3 r1  = float3(sSrc[ls.y + 1][ls.x - 1]) * wx0 + c01 * wx1 + c11 * wx2 + float3(sSrc[ls.y + 1][ls.x + 2]) * wx3;
-        float3 r2  = float3(sSrc[ls.y + 2][ls.x - 1]) * wx0 + float3(sSrc[ls.y + 2][ls.x + 0]) * wx1
-                   + float3(sSrc[ls.y + 2][ls.x + 1]) * wx2 + float3(sSrc[ls.y + 2][ls.x + 2]) * wx3;
-        catmull = rM1 * wy0 + r0 * wy1 + r1 * wy2 + r2 * wy3;
+        [unroll]
+        for (int ry = 0; ry < 4; ++ry)
+        {
+            float3 rowSum = float3(0.0f, 0.0f, 0.0f);
+            float wArr[4] = { wx.x, wx.y, wx.z, wx.w };
+            [unroll]
+            for (int rx = 0; rx < 4; ++rx)
+            {
+                float3 tapCol = float3(sSrc[ls.y + ry - 1][ls.x + rx - 1]);
+                rowSum += tapCol * wArr[rx];
+                if (ry == 1 && rx == 1) f = tapCol;
+                if (ry == 1 && rx == 2) g = tapCol;
+                if (ry == 2 && rx == 1) j = tapCol;
+                if (ry == 2 && rx == 2) k = tapCol;
+            }
+            float wyArr[4] = { wy.x, wy.y, wy.z, wy.w };
+            lanczosBase += rowSum * wyArr[ry];
+        }
 
         int2 lf = base - featOrigin;
         f00 = float4(sFeat[lf.y + 0][lf.x + 0]);
@@ -101,18 +119,24 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
     }
     else
     {
-        c00 = float3(LoadSrcDirect(base + int2(0, 0), maxSrc));
-        c10 = float3(LoadSrcDirect(base + int2(1, 0), maxSrc));
-        c01 = float3(LoadSrcDirect(base + int2(0, 1), maxSrc));
-        c11 = float3(LoadSrcDirect(base + int2(1, 1), maxSrc));
-
-        float3 rM1 = float3(LoadSrcDirect(base + int2(-1, -1), maxSrc)) * wx0 + float3(LoadSrcDirect(base + int2(0, -1), maxSrc)) * wx1
-                   + float3(LoadSrcDirect(base + int2(1, -1),  maxSrc)) * wx2 + float3(LoadSrcDirect(base + int2(2, -1), maxSrc)) * wx3;
-        float3 r0  = float3(LoadSrcDirect(base + int2(-1, 0),  maxSrc)) * wx0 + c00 * wx1 + c10 * wx2 + float3(LoadSrcDirect(base + int2(2, 0), maxSrc)) * wx3;
-        float3 r1  = float3(LoadSrcDirect(base + int2(-1, 1),  maxSrc)) * wx0 + c01 * wx1 + c11 * wx2 + float3(LoadSrcDirect(base + int2(2, 1), maxSrc)) * wx3;
-        float3 r2  = float3(LoadSrcDirect(base + int2(-1, 2),  maxSrc)) * wx0 + float3(LoadSrcDirect(base + int2(0, 2), maxSrc)) * wx1
-                   + float3(LoadSrcDirect(base + int2(1, 2),   maxSrc)) * wx2 + float3(LoadSrcDirect(base + int2(2, 2), maxSrc)) * wx3;
-        catmull = rM1 * wy0 + r0 * wy1 + r1 * wy2 + r2 * wy3;
+        [unroll]
+        for (int ry = 0; ry < 4; ++ry)
+        {
+            float3 rowSum = float3(0.0f, 0.0f, 0.0f);
+            float wArr[4] = { wx.x, wx.y, wx.z, wx.w };
+            [unroll]
+            for (int rx = 0; rx < 4; ++rx)
+            {
+                float3 tapCol = float3(LoadSrcDirect(base + int2(rx - 1, ry - 1), maxSrc));
+                rowSum += tapCol * wArr[rx];
+                if (ry == 1 && rx == 1) f = tapCol;
+                if (ry == 1 && rx == 2) g = tapCol;
+                if (ry == 2 && rx == 1) j = tapCol;
+                if (ry == 2 && rx == 2) k = tapCol;
+            }
+            float wyArr[4] = { wy.x, wy.y, wy.z, wy.w };
+            lanczosBase += rowSum * wyArr[ry];
+        }
 
         f00 = float4(LoadFeatDirect(base + int2(0, 0), maxSrc));
         f10 = float4(LoadFeatDirect(base + int2(1, 0), maxSrc));
@@ -120,21 +144,23 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
         f11 = float4(LoadFeatDirect(base + int2(1, 1), maxSrc));
     }
 
-    // Sub-pixel phase-aware feature interpolation (12 -> 3 residual in FP32 accumulators)
-    float4 featBi = lerp(lerp(f00, f10, f.x), lerp(f01, f11, f.x), f.y);
-    float4 featDx = lerp(f10 - f00, f11 - f01, f.y) * (f.x - 0.5f);
-    float4 featDy = lerp(f01 - f00, f11 - f10, f.x) * (f.y - 0.5f);
+    float3 min4 = min(min(f, g), min(j, k));
+    float3 max4 = max(max(f, g), max(j, k));
+    float3 baseRgb = clamp(lanczosBase, min4, max4);
+
+    // C^0-continuous 8 -> 3 CNN residual (strictly bounded within [min4, max4])
+    float4 featBi = lerp(lerp(f00, f10, pp.x), lerp(f01, f11, pp.x), pp.y);
+    float subW = 2.0f * pp.x * (1.0f - pp.x) + 2.0f * pp.y * (1.0f - pp.y);
+    float4 featSub = featBi * subW;
 
     float3 res = b4[0].xyz
-               + featBi.x * w4[0].xyz + featBi.y * w4[1].xyz + featBi.z * w4[2].xyz + featBi.w * w4[3].xyz
-               + featDx.x * w4[4].xyz + featDx.y * w4[5].xyz + featDx.z * w4[6].xyz + featDx.w * w4[7].xyz
-               + featDy.x * w4[8].xyz + featDy.y * w4[9].xyz + featDy.z * w4[10].xyz + featDy.w * w4[11].xyz;
+               + featBi.x  * w4[0].xyz + featBi.y  * w4[1].xyz + featBi.z  * w4[2].xyz + featBi.w  * w4[3].xyz
+               + featSub.x * w4[4].xyz + featSub.y * w4[5].xyz + featSub.z * w4[6].xyz + featSub.w * w4[7].xyz;
 
-    float3 min4 = min(min(c00, c10), min(c01, c11));
-    float3 max4 = max(max(c00, c10), max(c01, c11));
     float3 diff4 = max4 - min4;
-    float margin = (max(diff4.r, max(diff4.g, diff4.b)) < 0.01f) ? 0.002f : 0.06f;
-    float3 outRgb = clamp(catmull + res, min4 - margin, max4 + margin);
+    float lrange = max(diff4.r, max(diff4.g, diff4.b));
+    float textGuard = 1.0f - 0.70f * saturate((lrange - 0.55f) * 4.0f);
+    float3 outRgb = clamp(baseRgb + res * textGuard, min4, max4);
 
     gOutputTex[dtid.xy] = float4(saturate(outRgb), 1.0f);
 }

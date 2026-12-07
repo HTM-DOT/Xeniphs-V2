@@ -113,10 +113,10 @@ SceneRenderer::~SceneRenderer() {
 }
 
 uint32_t SceneRenderer::ScenarioForFrame(uint32_t frameIdx, uint32_t totalFrames) {
-    if (totalFrames < 4) return frameIdx % 4;
-    const uint32_t quarter = totalFrames / 4;
-    uint32_t s = frameIdx / quarter;
-    return std::min<uint32_t>(s, 3u);
+    if (totalFrames < 6) return frameIdx % 6;
+    const uint32_t bucket = totalFrames / 6;
+    uint32_t s = frameIdx / bucket;
+    return std::min<uint32_t>(s, 5u);
 }
 
 const char* SceneRenderer::ScenarioName(uint32_t scenarioId) {
@@ -125,6 +125,8 @@ const char* SceneRenderer::ScenarioName(uint32_t scenarioId) {
     case 1: return "3D_Shapes";
     case 2: return "Letters";
     case 3: return "Numbers";
+    case 4: return "Distant_Detail";
+    case 5: return "Aliasing_Stress";
     default: return "Unknown";
     }
 }
@@ -515,16 +517,16 @@ bool SceneRenderer::RenderNumbersScenario(uint32_t localFrame, uint32_t globalFr
 }
 
 bool SceneRenderer::RenderFrame(uint32_t frameIdx, uint32_t totalFrames) {
-    const uint32_t quarter = std::max<uint32_t>(1, totalFrames / 4);
+    const uint32_t bucket = std::max<uint32_t>(1, totalFrames / 6);
     const uint32_t scenario = ScenarioForFrame(frameIdx, totalFrames);
-    const uint32_t localFrame = frameIdx - scenario * quarter;
+    const uint32_t localFrame = frameIdx - scenario * bucket;
 
-    if (scenario == 0 || scenario == 1) {
-        return RenderShaderScenario(frameIdx, scenario);
-    } else if (scenario == 2) {
+    if (scenario == 2) {
         return RenderLettersScenario(localFrame);
-    } else {
+    } else if (scenario == 3) {
         return RenderNumbersScenario(localFrame, frameIdx);
+    } else {
+        return RenderShaderScenario(frameIdx, scenario);
     }
 }
 

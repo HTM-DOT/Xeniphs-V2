@@ -36,10 +36,10 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     int2 maxC = int2(gSrcSize) - 1;
 
     F4 wSelf  = F4(gWeightsTex.Load(int3(p, 0)));
-    F1 wRight = (p.x < maxC.x) ? F1(gWeightsTex.Load(int3(p + int2(1, 0), 0)).a) : F1(0.0);
-    F1 wBot   = (p.y < maxC.y) ? F1(gWeightsTex.Load(int3(p + int2(0, 1), 0)).g) : F1(0.0);
-    // a = (right, bottom, left, top)
-    F4 a = F4(wRight, wBot, wSelf.b, wSelf.r);
+    F1 wRight = (p.x < maxC.x) ? F1(gWeightsTex.Load(int3(p + int2(1, 0), 0)).b) : F1(0.0);
+    F1 wBot   = (p.y < maxC.y) ? F1(gWeightsTex.Load(int3(p + int2(0, 1), 0)).r) : F1(0.0);
+    // a = (right, bottom, left, top) matching negA in (.r, .b) and posA in (.g, .a)
+    F4 a = F4(wRight, wBot, wSelf.a, wSelf.g);
 
     if (dot(a, F4(1.0, 1.0, 1.0, 1.0)) < F1(1e-4))
     {

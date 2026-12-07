@@ -124,7 +124,8 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
 
         uint p1 = (e1Top >= 0.5f ? 1u : 0u) | (e1Bot >= 0.5f ? 2u : 0u);
         uint p2 = (e2Top >= 0.5f ? 1u : 0u) | (e2Bot >= 0.5f ? 2u : 0u);
-        F2 area = LookupArea(p1, p2, dL, dR);
+        bool isDiagStep = ((dL + dR) >= 2u) && (p1 < 3u) && (p2 < 3u) && (p1 != p2);
+        F2 area = isDiagStep ? LookupArea(p1, p2, dL, dR) : F2(0.0, 0.0);
 
         // Preserve sharp 90-degree corners (crucial for UI letters & digits)
         if (dL == 0u)
@@ -161,7 +162,8 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
 
         uint p1 = (e1Left >= 0.5f ? 1u : 0u) | (e1Right >= 0.5f ? 2u : 0u);
         uint p2 = (e2Left >= 0.5f ? 1u : 0u) | (e2Right >= 0.5f ? 2u : 0u);
-        F2 area = LookupArea(p1, p2, dU, dD);
+        bool isDiagStep = ((dU + dD) >= 2u) && (p1 < 3u) && (p2 < 3u) && (p1 != p2);
+        F2 area = isDiagStep ? LookupArea(p1, p2, dU, dD) : F2(0.0, 0.0);
 
         if (dU == 0u)
         {

@@ -114,7 +114,7 @@ float4 PSMain(VSOut input) : SV_Target
     nz = F1(1.0) - F1(0.5) * nz;
 
     F1 contrast3x3 = (max3L - min3L) * F1(0.5); // normalized luma range in [0, 1]
-    F1 highContrastGuard = F1(1.0) - F1(0.40) * saturate((contrast3x3 - F1(0.50)) * F1(2.5));
+    F1 highContrastGuard = F1(1.0) - F1(0.55) * saturate((contrast3x3 - F1(0.50)) * F1(2.5));
 
     F1 maxSharp = F1(0.1875) * F1(saturate(gSharpness)) * highContrastGuard;
     F1 w = -min(lobeLimit, maxSharp) * nz;

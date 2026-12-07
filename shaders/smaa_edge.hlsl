@@ -63,5 +63,24 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
 
     // Local contrast adaptation factor = 2.0
     edges *= step(maxD * F1(0.5), delta);
+
+    // Suppress already-antialiased monotone ramps (2x2 SSAA / DirectWrite) and moderate-contrast
+    // 1px periodic texture spikes (fence mesh, mullions, foliage), while keeping binary 1x edges
+    F2 sCur  = F2(L - Lleft, L - Ltop);
+    F2 sNext = F2(Lright - L, Lbottom - L);
+    F2 sPrev = F2(Lleft - Lleft2, Ltop - Ltop2);
+    bool aaX = ((sCur.x * sNext.x > F1(0.0)) && (abs(sNext.x) > delta.x * F1(0.22))) ||
+               ((sCur.x * sPrev.x > F1(0.0)) && (abs(sPrev.x) > delta.x * F1(0.22)));
+    bool aaY = ((sCur.y * sNext.y > F1(0.0)) && (abs(sNext.y) > delta.y * F1(0.22))) ||
+               ((sCur.y * sPrev.y > F1(0.0)) && (abs(sPrev.y) > delta.y * F1(0.22)));
+    bool spikeX = (delta.x < F1(0.55)) &&
+                  (((sCur.x * sNext.x < F1(0.0)) && (abs(sNext.x) > delta.x * F1(0.65))) ||
+                   ((sCur.x * sPrev.x < F1(0.0)) && (abs(sPrev.x) > delta.x * F1(0.65))));
+    bool spikeY = (delta.y < F1(0.55)) &&
+                  (((sCur.y * sNext.y < F1(0.0)) && (abs(sNext.y) > delta.y * F1(0.65))) ||
+                   ((sCur.y * sPrev.y < F1(0.0)) && (abs(sPrev.y) > delta.y * F1(0.65))));
+    if (aaX || spikeX) edges.x = F1(0.0);
+    if (aaY || spikeY) edges.y = F1(0.0);
+
     gEdgesTex[dtid.xy] = float2(edges);
 }

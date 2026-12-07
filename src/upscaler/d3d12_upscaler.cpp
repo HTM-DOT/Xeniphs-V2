@@ -1107,8 +1107,8 @@ bool D3D12Upscaler::ProcessFrame(
         smaaCb.srcH = srcHeight;
         smaaCb.invSrcW = 1.0f / static_cast<float>(srcWidth);
         smaaCb.invSrcH = 1.0f / static_cast<float>(srcHeight);
-        smaaCb.threshold = 0.08f;
-        smaaCb.cornerRounding = 0.25f;
+        smaaCb.threshold = 0.20f;
+        smaaCb.cornerRounding = 0.15f;
 
         const UINT gx = (srcWidth + 7) / 8;
         const UINT gy = (srcHeight + 7) / 8;

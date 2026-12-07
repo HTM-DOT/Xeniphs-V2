@@ -28,9 +28,9 @@ cbuffer CnnWeightsCB : register(b1)
     float4 b2[1];
     float4 w3[36];
     float4 b3[1];
-    float4 w4[12];
+    float4 w4[8];
     float4 b4[1];
-    float4 _pad[13];
+    float4 _pad[17];
 };
 
 F4 LeakyRelu4(F4 x)

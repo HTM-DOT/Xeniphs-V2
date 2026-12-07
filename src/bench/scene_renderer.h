@@ -46,7 +46,8 @@ public:
     // Returns expected ground-truth OCR crops in 1920x1080 coordinates for a given frameIdx.
     static std::vector<OcrCropGT> GetOcrGroundTruthForFrame(uint32_t frameIdx, uint32_t totalFrames);
 
-    // Maps global frameIdx [0, totalFrames) -> scenarioId [0..3]: Motion, 3D Shapes, Letters, Numbers.
+    // Maps global frameIdx [0, totalFrames) -> scenarioId [0..5]:
+    // Motion, 3D Shapes, Letters, Numbers, Distant Detail, Aliasing Stress.
     static uint32_t ScenarioForFrame(uint32_t frameIdx, uint32_t totalFrames);
     static const char* ScenarioName(uint32_t scenarioId);
 
