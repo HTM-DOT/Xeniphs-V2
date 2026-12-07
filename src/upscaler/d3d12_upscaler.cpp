@@ -902,7 +902,7 @@ bool D3D12Upscaler::CreateSwapChainAndDComp(HWND overlayHwnd) {
     }
     if (!HrOk(sc1.As(&swapChain_), "SwapChain3")) return false;
 
-    swapChain_->SetMaximumFrameLatency(adapterInfo_.isDiscrete ? 2 : 1);
+    swapChain_->SetMaximumFrameLatency(2);
     frameLatencyWaitable_ = swapChain_->GetFrameLatencyWaitableObject();
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtvStart = rtvHeap_->GetCPUDescriptorHandleForHeapStart();

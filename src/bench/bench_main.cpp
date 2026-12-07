@@ -354,10 +354,10 @@ bool RunLive60HzUpscaleMode(
         // Align prevTick cleanly on a VBlank wakeup after 2 flush frames
         for (int a = 0; a < 2; ++a) {
             overlay.PumpMessages();
-            double g = 0, smaa = 0, c = 0, lm = 0, sm = 0;
-            if (!stepPipeline(0, true, false, g, smaa, c, lm, sm)) return false;
             if (useExplicitVBlank) dxgiOutput->WaitForVBlank();
             else WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
+            double g = 0, smaa = 0, c = 0, lm = 0, sm = 0;
+            if (!stepPipeline(0, true, false, g, smaa, c, lm, sm)) return false;
         }
         LARGE_INTEGER prevTick{};
         QueryPerformanceCounter(&prevTick);
@@ -371,14 +371,14 @@ bool RunLive60HzUpscaleMode(
         for (uint32_t f = 0; f < totalFrames; ++f) {
             overlay.PumpMessages();
 
-            double gpuMs = 0.0, smaaMs = 0.0, copyMs = 0.0, localMB = 0.0, sharedMB = 0.0;
-            if (!stepPipeline(f, true, false, gpuMs, smaaMs, copyMs, localMB, sharedMB)) return false;
-
             if (useExplicitVBlank) {
                 dxgiOutput->WaitForVBlank();
             } else {
                 WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
             }
+
+            double gpuMs = 0.0, smaaMs = 0.0, copyMs = 0.0, localMB = 0.0, sharedMB = 0.0;
+            if (!stepPipeline(f, true, false, gpuMs, smaaMs, copyMs, localMB, sharedMB)) return false;
 
             LARGE_INTEGER now{};
             QueryPerformanceCounter(&now);
@@ -656,7 +656,9 @@ int main(int argc, char** argv) {
     const auto evalFrames = BuildEvalFrames(totalFrames);
     const auto heroFrames = BuildHeroFrames(totalFrames);
     const auto clipFrames = BuildClipFrames(totalFrames);
-    WriteGroundTruthJson(outDir + "/bench_gt.json", totalFrames, evalFrames, heroFrames, clipFrames);
+    if (mode == "all" || mode == "native") {
+        WriteGroundTruthJson(outDir + "/bench_gt.json", totalFrames, evalFrames, heroFrames, clipFrames);
+    }
 
     if (mode == "all" || mode == "native") {
         if (!RunNativeMode(dgpu.Get(), outDir, totalFrames, evalFrames, heroFrames, clipFrames)) return 2;
