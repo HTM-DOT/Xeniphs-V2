@@ -15,6 +15,15 @@ find_program(DXC_EXECUTABLE
 )
 message(STATUS "Found DXC: ${DXC_EXECUTABLE}")
 
+find_program(FXC_EXECUTABLE
+    NAMES fxc fxc.exe
+    HINTS
+        "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64"
+        "C:/Program Files (x86)/Windows Kits/10/bin/x64"
+    REQUIRED
+)
+message(STATUS "Found FXC: ${FXC_EXECUTABLE}")
+
 set(GENERATED_SHADER_DIR "${CMAKE_BINARY_DIR}/generated_shaders")
 file(MAKE_DIRECTORY "${GENERATED_SHADER_DIR}")
 
@@ -47,6 +56,33 @@ function(add_hlsl_header TARGET_LIST SHADER_FILE ENTRY_POINT PROFILE SYMBOL_NAME
     set(${TARGET_LIST} "${${TARGET_LIST}}" PARENT_SCOPE)
 endfunction()
 
+function(add_fxc_header TARGET_LIST SHADER_FILE ENTRY_POINT PROFILE SYMBOL_NAME)
+    set(CSO_FILE "${GENERATED_SHADER_DIR}/${SYMBOL_NAME}.cso")
+    set(HDR_FILE "${GENERATED_SHADER_DIR}/${SYMBOL_NAME}.h")
+    set(ABS_SHADER "${CMAKE_SOURCE_DIR}/${SHADER_FILE}")
+
+    add_custom_command(
+        OUTPUT "${CSO_FILE}"
+        COMMAND "${FXC_EXECUTABLE}" /nologo /E "${ENTRY_POINT}" /T "${PROFILE}" /O3 /Fo "${CSO_FILE}" "${ABS_SHADER}"
+        DEPENDS "${ABS_SHADER}"
+        COMMENT "Compiling DXBC ${SHADER_FILE} (${ENTRY_POINT}, ${PROFILE})"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${HDR_FILE}"
+        COMMAND "${CMAKE_COMMAND}"
+            -DINPUT_FILE=${CSO_FILE}
+            -DOUTPUT_FILE=${HDR_FILE}
+            -DSYMBOL_NAME=${SYMBOL_NAME}
+            -P "${CMAKE_SOURCE_DIR}/cmake/bin2h.cmake"
+        DEPENDS "${CSO_FILE}" "${CMAKE_SOURCE_DIR}/cmake/bin2h.cmake"
+        COMMENT "Embedding shader ${SYMBOL_NAME}.h"
+        VERBATIM
+    )
+    list(APPEND ${TARGET_LIST} "${HDR_FILE}")
+    set(${TARGET_LIST} "${${TARGET_LIST}}" PARENT_SCOPE)
+endfunction()
+
 set(CORE_SHADER_HEADERS "")
 add_hlsl_header(CORE_SHADER_HEADERS "shaders/easu.hlsl" "CSMain" "cs_6_2" "kShaderEasuFp16" "-enable-16bit-types -D USE_FP16=1")
 add_hlsl_header(CORE_SHADER_HEADERS "shaders/easu.hlsl" "CSMain" "cs_6_2" "kShaderEasuFp32" "-D USE_FP16=0")
@@ -57,8 +93,8 @@ add_hlsl_header(CORE_SHADER_HEADERS "shaders/hud.hlsl"  "VSMain" "vs_6_2" "kShad
 add_hlsl_header(CORE_SHADER_HEADERS "shaders/hud.hlsl"  "PSMain" "ps_6_2" "kShaderHudPs" "")
 
 set(BENCH_SHADER_HEADERS "")
-add_hlsl_header(BENCH_SHADER_HEADERS "shaders/bench_scenes.hlsl" "VSMain" "vs_6_2" "kShaderBenchVs" "")
-add_hlsl_header(BENCH_SHADER_HEADERS "shaders/bench_scenes.hlsl" "PSMain" "ps_6_2" "kShaderBenchPs" "")
+add_fxc_header(BENCH_SHADER_HEADERS "shaders/bench_scenes.hlsl" "VSMain" "vs_5_0" "kShaderBenchVs")
+add_fxc_header(BENCH_SHADER_HEADERS "shaders/bench_scenes.hlsl" "PSMain" "ps_5_0" "kShaderBenchPs")
 
 add_custom_target(xeniphs_shaders DEPENDS ${CORE_SHADER_HEADERS} ${BENCH_SHADER_HEADERS})
 
@@ -73,6 +109,7 @@ set(COMMON_WIN_LIBS
     avrt
     winmm
     comctl32
+    windowscodecs
     windowsapp
 )
 
