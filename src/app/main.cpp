@@ -22,6 +22,8 @@ constexpr int IDC_CURSOR_CHK    = 1006;
 constexpr int IDC_HUD_CHK       = 1007;
 constexpr int IDC_START_STOP    = 1008;
 constexpr int IDC_STATUS_TEXT   = 1009;
+constexpr int IDC_PRESET_COMBO  = 1010;
+constexpr int IDC_AA_COMBO      = 1011;
 
 constexpr int HOTKEY_START_STOP = 1;
 constexpr int HOTKEY_TOGGLE_HUD = 2;
@@ -32,6 +34,8 @@ constexpr UINT_PTR TIMER_TELEMETRY = 2;
 struct AppState {
     HWND mainHwnd = nullptr;
     HWND gpuCombo = nullptr;
+    HWND presetCombo = nullptr;
+    HWND aaCombo = nullptr;
     HWND delayCombo = nullptr;
     HWND sharpSlider = nullptr;
     HWND sharpLabel = nullptr;
@@ -64,6 +68,12 @@ UpscalerConfig ReadConfigFromUi(const AppState& s) {
         cfg.gpuMode = GpuPreferenceMode::ExplicitLuid;
         cfg.explicitLuid = s.adapters[static_cast<size_t>(gpuIdx - 1)].luid;
     }
+
+    int presetIdx = static_cast<int>(SendMessageW(s.presetCombo, CB_GETCURSEL, 0, 0));
+    cfg.preset = (presetIdx == 1) ? UpscalePreset::FastEasu : UpscalePreset::GameDetailCnn;
+
+    int aaIdx = static_cast<int>(SendMessageW(s.aaCombo, CB_GETCURSEL, 0, 0));
+    cfg.aaMode = (aaIdx == 1) ? AntiAliasingMode::Off : AntiAliasingMode::Smaa1x;
 
     int delayIdx = static_cast<int>(SendMessageW(s.delayCombo, CB_GETCURSEL, 0, 0));
     cfg.scaleDelaySeconds = (delayIdx == 1) ? 3u : ((delayIdx == 2) ? 5u : 0u);
@@ -184,29 +194,41 @@ void CreateChildControls(AppState& s, HWND hwnd) {
     }
     SendMessageW(s.gpuCombo, CB_SETCURSEL, 0, 0);
 
-    makeCtrl(L"STATIC", L"Capture Delay:", 0, 16, 52, 120, 22, 0);
-    s.delayCombo = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 144, 48, 260, 140, IDC_DELAY_COMBO);
+    makeCtrl(L"STATIC", L"Upscale Preset:", 0, 16, 52, 120, 22, 0);
+    s.presetCombo = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 144, 48, 260, 140, IDC_PRESET_COMBO);
+    SendMessageW(s.presetCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Game Detail (CNN FP16)"));
+    SendMessageW(s.presetCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Fast (EASU + RCAS)"));
+    SendMessageW(s.presetCombo, CB_SETCURSEL, 0, 0);
+
+    makeCtrl(L"STATIC", L"Anti-Aliasing:", 0, 16, 86, 120, 22, 0);
+    s.aaCombo = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 144, 82, 260, 140, IDC_AA_COMBO);
+    SendMessageW(s.aaCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"SMAA 1x (Default)"));
+    SendMessageW(s.aaCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
+    SendMessageW(s.aaCombo, CB_SETCURSEL, 0, 0);
+
+    makeCtrl(L"STATIC", L"Capture Delay:", 0, 16, 120, 120, 22, 0);
+    s.delayCombo = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 144, 116, 260, 140, IDC_DELAY_COMBO);
     SendMessageW(s.delayCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Immediate (0 s)"));
     SendMessageW(s.delayCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"3 seconds"));
     SendMessageW(s.delayCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"5 seconds"));
     SendMessageW(s.delayCombo, CB_SETCURSEL, 1, 0);
 
-    makeCtrl(L"STATIC", L"RCAS Sharpness:", 0, 16, 90, 120, 22, 0);
-    s.sharpSlider = makeCtrl(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 140, 86, 210, 28, IDC_SHARP_SLIDER);
+    makeCtrl(L"STATIC", L"RCAS Sharpness:", 0, 16, 158, 120, 22, 0);
+    s.sharpSlider = makeCtrl(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 140, 154, 210, 28, IDC_SHARP_SLIDER);
     SendMessageW(s.sharpSlider, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
     SendMessageW(s.sharpSlider, TBM_SETPOS, TRUE, 35);
-    s.sharpLabel = makeCtrl(L"STATIC", L"0.35", SS_RIGHT, 356, 90, 48, 22, IDC_SHARP_VALUE);
+    s.sharpLabel = makeCtrl(L"STATIC", L"0.35", SS_RIGHT, 356, 158, 48, 22, IDC_SHARP_VALUE);
 
-    s.aspectChk = makeCtrl(L"BUTTON", L"Lock Aspect Ratio (1.5x 720p -> 1080p)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 126, 388, 24, IDC_ASPECT_CHK);
+    s.aspectChk = makeCtrl(L"BUTTON", L"Lock Aspect Ratio (1.5x 720p -> 1080p)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 194, 388, 24, IDC_ASPECT_CHK);
     SendMessageW(s.aspectChk, BM_SETCHECK, BST_CHECKED, 0);
 
-    s.cursorChk = makeCtrl(L"BUTTON", L"Cursor Scaling / Confine to Target Window", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 154, 388, 24, IDC_CURSOR_CHK);
+    s.cursorChk = makeCtrl(L"BUTTON", L"Confine Cursor to Target Window (No WGC Duplicate)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 222, 388, 24, IDC_CURSOR_CHK);
     SendMessageW(s.cursorChk, BM_SETCHECK, BST_CHECKED, 0);
 
-    s.hudChk = makeCtrl(L"BUTTON", L"Show Performance HUD (Ctrl+Alt+H)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 182, 388, 24, IDC_HUD_CHK);
+    s.hudChk = makeCtrl(L"BUTTON", L"Show Performance HUD (Ctrl+Alt+H)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 250, 388, 24, IDC_HUD_CHK);
 
-    s.startBtn = makeCtrl(L"BUTTON", L"Start Scaling (Ctrl+Alt+S)", BS_DEFPUSHBUTTON | WS_TABSTOP, 16, 218, 388, 34, IDC_START_STOP);
-    s.statusLabel = makeCtrl(L"STATIC", L"Idle", 0, 16, 264, 388, 42, IDC_STATUS_TEXT);
+    s.startBtn = makeCtrl(L"BUTTON", L"Start Scaling (Ctrl+Alt+S)", BS_DEFPUSHBUTTON | WS_TABSTOP, 16, 286, 388, 34, IDC_START_STOP);
+    s.statusLabel = makeCtrl(L"STATIC", L"Idle", 0, 16, 332, 388, 42, IDC_STATUS_TEXT);
 
     UpdateSharpnessLabel(s);
     UpdateButtonsAndStatus(s);
@@ -228,9 +250,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     case WM_COMMAND: {
         if (!state) break;
         const int id = LOWORD(wParam);
+        const int code = HIWORD(wParam);
         if (id == IDC_START_STOP) {
             TriggerStartOrStop(*state, false);
-        } else if (id == IDC_ASPECT_CHK || id == IDC_CURSOR_CHK || id == IDC_HUD_CHK) {
+        } else if (id == IDC_ASPECT_CHK || id == IDC_CURSOR_CHK || id == IDC_HUD_CHK ||
+                   ((id == IDC_PRESET_COMBO || id == IDC_AA_COMBO) && code == CBN_SELCHANGE)) {
             state->config = ReadConfigFromUi(*state);
             state->session.UpdateConfig(state->config);
         }
@@ -327,7 +351,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int nCmdShow) {
     AppState state{};
     UINT sysDpi = GetDpiForSystem();
     const int winW = MulDiv(432, static_cast<int>(sysDpi), 96);
-    const int winH = MulDiv(352, static_cast<int>(sysDpi), 96);
+    const int winH = MulDiv(424, static_cast<int>(sysDpi), 96);
 
     HWND hwnd = CreateWindowExW(
         0,
