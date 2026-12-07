@@ -1,4 +1,4 @@
-// Xeniphs V2 - Robust Contrast-Adaptive Sharpening (RCAS) with Anti-Ringing Clamp
+// Xeniphs V2 - Robust Contrast-Adaptive Sharpening (RCAS) with Anti-Aliasing & Ringing Guard
 // Compiled in SM 6.2 with both FP16 (-enable-16bit-types -D USE_FP16=1) and FP32 (-D USE_FP16=0).
 
 #if defined(USE_FP16) && USE_FP16
@@ -71,16 +71,26 @@ float4 PSMain(VSOut input) : SV_Target
     F3 f = LoadClamp(localPos + int2( 1,  0), maxCoord);
     F3 h = LoadClamp(localPos + int2( 0,  1), maxCoord);
 
+    // 4 diagonal taps for 3x3 high-contrast edge & corner anti-ringing guard
+    F3 a = LoadClamp(localPos + int2(-1, -1), maxCoord);
+    F3 c = LoadClamp(localPos + int2( 1, -1), maxCoord);
+    F3 g = LoadClamp(localPos + int2(-1,  1), maxCoord);
+    F3 i = LoadClamp(localPos + int2( 1,  1), maxCoord);
+
     F1 bL = FastLuma(b);
     F1 dL = FastLuma(d);
     F1 eL = FastLuma(e);
     F1 fL = FastLuma(f);
     F1 hL = FastLuma(h);
+    F1 aL = FastLuma(a);
+    F1 cL = FastLuma(c);
+    F1 gL = FastLuma(g);
+    F1 iL = FastLuma(i);
 
-    F1 minL = min(min(bL, dL), min(fL, hL));
-    F1 maxL = max(max(bL, dL), max(fL, hL));
-    minL = min(minL, eL);
-    maxL = max(maxL, eL);
+    F1 minL = min(min(min(bL, dL), min(fL, hL)), eL);
+    F1 maxL = max(max(max(bL, dL), max(fL, hL)), eL);
+    F1 min3L = min(minL, min(min(aL, cL), min(gL, iL)));
+    F1 max3L = max(maxL, max(max(aL, cL), max(gL, iL)));
 
     // Local 5-tap min/max bounds for zero-haloing anti-ringing
     F3 min4 = min(min(b, d), min(f, h));
@@ -97,12 +107,16 @@ float4 PSMain(VSOut input) : SV_Target
     F3 lobeRGB = min(hitMin, hitMax);
     F1 lobeLimit = max(F1(0.0), min(lobeRGB.r, min(lobeRGB.g, lobeRGB.b)));
 
-    // Noise suppression: avoid amplifying 1-px noise or tiny flat variations
+    // Noise suppression + high-contrast edge ringing guard:
+    // preserves full micro-contrast on medium-contrast foliage/textures while dampening halos on binary text/edges
     F1 nz = F1(0.25) * (bL + dL + fL + hL) - eL;
     nz = saturate(abs(nz) / max(maxL - minL, F1(1e-3)));
     nz = F1(1.0) - F1(0.5) * nz;
 
-    F1 maxSharp = F1(0.1875) * F1(saturate(gSharpness));
+    F1 contrast3x3 = (max3L - min3L) * F1(0.5); // normalized luma range in [0, 1]
+    F1 highContrastGuard = F1(1.0) - F1(0.40) * saturate((contrast3x3 - F1(0.50)) * F1(2.5));
+
+    F1 maxSharp = F1(0.1875) * F1(saturate(gSharpness)) * highContrastGuard;
     F1 w = -min(lobeLimit, maxSharp) * nz;
 
     F3 sharp = (w * (b + d + f + h) + e) / max(F1(1.0) + F1(4.0) * w, F1(0.1));

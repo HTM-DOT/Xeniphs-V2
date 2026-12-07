@@ -84,6 +84,7 @@ private:
     bool CreateRootSignaturesAndPipelines();
     bool CreateIntermediateAndHudResources();
     bool EnsureSmaaResources(uint32_t srcW, uint32_t srcH);
+    bool EnsureCnnResources(uint32_t srcW, uint32_t srcH);
     bool CreateSwapChainAndDComp(HWND overlayHwnd);
     void UpdateHudVertices(const char* text);
     void WaitForFenceValue(uint64_t value);
@@ -143,6 +144,25 @@ private:
     D3D12_RESOURCE_STATES smaaEdgesState_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     D3D12_RESOURCE_STATES smaaBlendState_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     D3D12_RESOURCE_STATES smaaOutState_   = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+    // Game Detail CNN FP16/FP32 pipelines & preallocated 720p feature buffers
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> cnnRootSig_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> cnnL1PsoFp16_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> cnnL1PsoFp32_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> cnnL2PsoFp16_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> cnnL2PsoFp32_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> cnnL3PsoFp16_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> cnnL3PsoFp32_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> cnnReconPsoFp16_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> cnnReconPsoFp32_;
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> cnnWeightsCb_;
+    uint32_t cnnCapW_ = 0;
+    uint32_t cnnCapH_ = 0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> cnnFeat1_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> cnnFeat2_;
+    D3D12_RESOURCE_STATES cnnFeat1State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    D3D12_RESOURCE_STATES cnnFeat2State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
     // Preallocated intermediate + offscreen + readback
     Microsoft::WRL::ComPtr<ID3D12Resource> intermediateTex_;

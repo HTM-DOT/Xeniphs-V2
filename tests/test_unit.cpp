@@ -546,6 +546,107 @@ void TestSmaa1xBothGpus() {
     runSmaa(GpuPreferenceMode::DiscreteGpu, "GTX 1650", 0.90);
 }
 
+void TestGameDetailCnnBothGpus() {
+    auto runCnn = [&](GpuPreferenceMode mode, const char* label, double maxTotalMs, double maxMemMB) {
+        ComPtr<IDXGIAdapter1> adapter;
+        AdapterInfo info{};
+        CHECK(SUCCEEDED(SelectAdapter(mode, nullptr, adapter, info)));
+        D3D12Upscaler up;
+        CHECK(up.Init(adapter.Get(), info, 1920, 1080, nullptr, true));
+        CHECK(up.SupportsNativeFp16());
+
+        const uint32_t srcW = 1280, srcH = 720;
+        std::vector<uint8_t> src(static_cast<size_t>(srcW) * srcH * 4, 0);
+
+        // 1. Flat gray (128) check in FP16
+        for (size_t i = 0; i < src.size(); i += 4) {
+            src[i + 0] = 128; src[i + 1] = 128; src[i + 2] = 128; src[i + 3] = 255;
+        }
+        ID3D12Resource* tex = up.EnsureTestInputTexture(srcW, srcH, src.data());
+        CHECK(tex != nullptr);
+
+        UpscalerConfig cfg{};
+        cfg.preset = UpscalePreset::GameDetailCnn;
+        cfg.aaMode = AntiAliasingMode::Smaa1x;
+        cfg.sharpness = 0.35f;
+        cfg.forceFp32 = false;
+
+        GpuTimingResult timing{};
+        CHECK(up.ProcessFrame(0, tex, srcW, srcH, cfg, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, timing));
+        std::vector<uint8_t> out16;
+        CHECK(up.ReadbackLastFrameBGRA(out16));
+        int maxGrayErr = 0;
+        for (size_t i = 0; i < out16.size(); i += 4) {
+            maxGrayErr = std::max(maxGrayErr, std::abs(static_cast<int>(out16[i]) - 128));
+            maxGrayErr = std::max(maxGrayErr, std::abs(static_cast<int>(out16[i + 1]) - 128));
+            maxGrayErr = std::max(maxGrayErr, std::abs(static_cast<int>(out16[i + 2]) - 128));
+        }
+        CHECK(maxGrayErr <= 2);
+
+        // 2. Centered box + fine edge pattern: FP16 vs FP32 equivalence & center alignment
+        for (uint32_t y = 0; y < srcH; ++y) {
+            for (uint32_t x = 0; x < srcW; ++x) {
+                uint8_t v = (x >= 320 && x < 960 && y >= 180 && y < 540) ? 235 : 20;
+                size_t idx = (static_cast<size_t>(y) * srcW + x) * 4;
+                src[idx + 0] = v; src[idx + 1] = v; src[idx + 2] = v; src[idx + 3] = 255;
+            }
+        }
+        tex = up.EnsureTestInputTexture(srcW, srcH, src.data());
+        CHECK(up.ProcessFrame(0, tex, srcW, srcH, cfg, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, timing));
+        CHECK(up.ReadbackLastFrameBGRA(out16));
+
+        cfg.forceFp32 = true;
+        std::vector<uint8_t> out32;
+        CHECK(up.ProcessFrame(0, tex, srcW, srcH, cfg, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, timing));
+        CHECK(up.ReadbackLastFrameBGRA(out32));
+        cfg.forceFp32 = false;
+
+        int maxDelta = 0;
+        double sumDelta = 0.0, sumX = 0.0, sumY = 0.0, cntW = 0.0;
+        for (uint32_t y = 0; y < 1080; ++y) {
+            for (uint32_t x = 0; x < 1920; ++x) {
+                size_t idx = (static_cast<size_t>(y) * 1920 + x) * 4;
+                for (int c = 0; c < 3; ++c) {
+                    int d = std::abs(static_cast<int>(out16[idx + c]) - static_cast<int>(out32[idx + c]));
+                    maxDelta = std::max(maxDelta, d);
+                    sumDelta += d;
+                }
+                if (out16[idx] > 128) {
+                    sumX += x; sumY += y; cntW += 1.0;
+                }
+            }
+        }
+        const double meanDelta = sumDelta / (1920.0 * 1080.0 * 3.0);
+        const double cx = sumX / std::max(1.0, cntW);
+        const double cy = sumY / std::max(1.0, cntW);
+        CHECK(maxDelta <= 4);
+        CHECK(meanDelta < 0.8);
+        CHECK(std::abs(cx - 959.5) < 0.5 && std::abs(cy - 539.5) < 0.5);
+
+        // 3. Warmed-up 120-frame SMAA 1x + Game Detail CNN FP16 + RCAS GPU budget check
+        double sumGpu = 0.0, sumSmaa = 0.0, peakMem = 0.0;
+        uint32_t cnt = 0;
+        for (int f = 0; f < 140; ++f) {
+            CHECK(up.ProcessFrame(0, tex, srcW, srcH, cfg, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, false, "CNN HUD", timing));
+            if (f >= 20) {
+                sumGpu += timing.gpuUpscaleMs;
+                sumSmaa += timing.smaaMs;
+                peakMem = std::max(peakMem, timing.localMemMB + timing.sharedMemMB);
+                ++cnt;
+            }
+        }
+        up.WaitIdle();
+        const double avgGpu = sumGpu / std::max<uint32_t>(1, cnt);
+        const double avgSmaa = sumSmaa / std::max<uint32_t>(1, cnt);
+        std::printf("  [SMAA+CNN+RCAS %s] total=%.3f ms (budget<=%.1f, smaa=%.3f ms), peakMem=%.2f MB (budget<=%.0f), FP16vs32 maxDelta=%d\n",
+            label, avgGpu, maxTotalMs, avgSmaa, peakMem, maxMemMB, maxDelta);
+        CHECK(avgGpu > 0.0 && avgGpu <= maxTotalMs);
+        CHECK(peakMem <= maxMemMB);
+    };
+    runCnn(GpuPreferenceMode::Auto, "Iris Xe", 6.5, 180.0);
+    runCnn(GpuPreferenceMode::DiscreteGpu, "GTX 1650", 4.5, 220.0);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -567,6 +668,7 @@ int main(int argc, char** argv) {
     if (FilterMatches(filter, "metrics")) TestMetricsRecorder();
     if (FilterMatches(filter, "upscaler")) TestUpscalerBothGpus();
     if (FilterMatches(filter, "smaa")) TestSmaa1xBothGpus();
+    if (FilterMatches(filter, "cnn")) TestGameDetailCnnBothGpus();
     if (FilterMatches(filter, "wgc")) TestWgcAndOverlay(requireWgc);
     if (FilterMatches(filter, "cursor")) TestCursorGuardAndClip();
 

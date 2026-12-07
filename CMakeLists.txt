@@ -37,7 +37,7 @@ function(add_hlsl_header TARGET_LIST SHADER_FILE ENTRY_POINT PROFILE SYMBOL_NAME
     add_custom_command(
         OUTPUT "${CSO_FILE}"
         COMMAND "${DXC_EXECUTABLE}" -E "${ENTRY_POINT}" -T "${PROFILE}" -O3 ${FLAG_LIST} -Fo "${CSO_FILE}" "${ABS_SHADER}"
-        DEPENDS "${ABS_SHADER}"
+        DEPENDS "${ABS_SHADER}" "${CMAKE_SOURCE_DIR}/shaders/cnn_common.hlsli"
         COMMENT "Compiling HLSL ${SHADER_FILE} (${ENTRY_POINT}, ${PROFILE}, ${EXTRA_FLAGS})"
         VERBATIM
     )
@@ -92,6 +92,14 @@ add_hlsl_header(CORE_SHADER_HEADERS "shaders/smaa_weights.hlsl" "CSMain" "cs_6_2
 add_hlsl_header(CORE_SHADER_HEADERS "shaders/smaa_weights.hlsl" "CSMain" "cs_6_2" "kShaderSmaaWeightsFp32" "-D USE_FP16=0")
 add_hlsl_header(CORE_SHADER_HEADERS "shaders/smaa_blend.hlsl"   "CSMain" "cs_6_2" "kShaderSmaaBlendFp16"   "-enable-16bit-types -D USE_FP16=1")
 add_hlsl_header(CORE_SHADER_HEADERS "shaders/smaa_blend.hlsl"   "CSMain" "cs_6_2" "kShaderSmaaBlendFp32"   "-D USE_FP16=0")
+add_hlsl_header(CORE_SHADER_HEADERS "shaders/cnn_layer1.hlsl"      "CSMain" "cs_6_2" "kShaderCnnL1Fp16"    "-enable-16bit-types -D USE_FP16=1")
+add_hlsl_header(CORE_SHADER_HEADERS "shaders/cnn_layer1.hlsl"      "CSMain" "cs_6_2" "kShaderCnnL1Fp32"    "-D USE_FP16=0")
+add_hlsl_header(CORE_SHADER_HEADERS "shaders/cnn_layer2.hlsl"      "CSMain" "cs_6_2" "kShaderCnnL2Fp16"    "-enable-16bit-types -D USE_FP16=1")
+add_hlsl_header(CORE_SHADER_HEADERS "shaders/cnn_layer2.hlsl"      "CSMain" "cs_6_2" "kShaderCnnL2Fp32"    "-D USE_FP16=0")
+add_hlsl_header(CORE_SHADER_HEADERS "shaders/cnn_layer3.hlsl"      "CSMain" "cs_6_2" "kShaderCnnL3Fp16"    "-enable-16bit-types -D USE_FP16=1")
+add_hlsl_header(CORE_SHADER_HEADERS "shaders/cnn_layer3.hlsl"      "CSMain" "cs_6_2" "kShaderCnnL3Fp32"    "-D USE_FP16=0")
+add_hlsl_header(CORE_SHADER_HEADERS "shaders/cnn_reconstruct.hlsl" "CSMain" "cs_6_2" "kShaderCnnReconFp16" "-enable-16bit-types -D USE_FP16=1")
+add_hlsl_header(CORE_SHADER_HEADERS "shaders/cnn_reconstruct.hlsl" "CSMain" "cs_6_2" "kShaderCnnReconFp32" "-D USE_FP16=0")
 add_hlsl_header(CORE_SHADER_HEADERS "shaders/rcas.hlsl" "VSMain" "vs_6_2" "kShaderRcasVs" "")
 add_hlsl_header(CORE_SHADER_HEADERS "shaders/rcas.hlsl" "PSMain" "ps_6_2" "kShaderRcasFp16" "-enable-16bit-types -D USE_FP16=1")
 add_hlsl_header(CORE_SHADER_HEADERS "shaders/rcas.hlsl" "PSMain" "ps_6_2" "kShaderRcasFp32" "-D USE_FP16=0")

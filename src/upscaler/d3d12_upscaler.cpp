@@ -1,6 +1,7 @@
 #include "upscaler/d3d12_upscaler.h"
 #include "upscaler/hud_font.h"
 #include "upscaler/smaa_luts.h"
+#include "upscaler/cnn_weights.h"
 #include "common/gpu_selector.h"
 
 #include "kShaderEasuFp16.h"
@@ -11,6 +12,14 @@
 #include "kShaderSmaaWeightsFp32.h"
 #include "kShaderSmaaBlendFp16.h"
 #include "kShaderSmaaBlendFp32.h"
+#include "kShaderCnnL1Fp16.h"
+#include "kShaderCnnL1Fp32.h"
+#include "kShaderCnnL2Fp16.h"
+#include "kShaderCnnL2Fp32.h"
+#include "kShaderCnnL3Fp16.h"
+#include "kShaderCnnL3Fp32.h"
+#include "kShaderCnnReconFp16.h"
+#include "kShaderCnnReconFp32.h"
 #include "kShaderRcasVs.h"
 #include "kShaderRcasFp16.h"
 #include "kShaderRcasFp32.h"
@@ -208,6 +217,7 @@ bool D3D12Upscaler::Init(
     if (!CreateRootSignaturesAndPipelines()) return false;
     if (!CreateIntermediateAndHudResources()) return false;
     if (!EnsureSmaaResources(1280, 720)) return false;
+    if (!EnsureCnnResources(1280, 720)) return false;
 
     if (allowHeadlessReadback) {
         auto hpDef = HeapProps(D3D12_HEAP_TYPE_DEFAULT);
@@ -276,6 +286,12 @@ void D3D12Upscaler::Shutdown() {
     offscreenOut_.Reset();
     intermediateTex_.Reset();
 
+    cnnFeat2_.Reset();
+    cnnFeat1_.Reset();
+    cnnWeightsCb_.Reset();
+    cnnCapW_ = 0;
+    cnnCapH_ = 0;
+
     smaaOutTex_.Reset();
     smaaBlendTex_.Reset();
     smaaEdgesTex_.Reset();
@@ -288,6 +304,15 @@ void D3D12Upscaler::Shutdown() {
     rcasPsoFp32_.Reset();
     rcasPsoFp16_.Reset();
     rcasRootSig_.Reset();
+    cnnReconPsoFp32_.Reset();
+    cnnReconPsoFp16_.Reset();
+    cnnL3PsoFp32_.Reset();
+    cnnL3PsoFp16_.Reset();
+    cnnL2PsoFp32_.Reset();
+    cnnL2PsoFp16_.Reset();
+    cnnL1PsoFp32_.Reset();
+    cnnL1PsoFp16_.Reset();
+    cnnRootSig_.Reset();
     smaaBlendPsoFp32_.Reset();
     smaaBlendPsoFp16_.Reset();
     smaaWeightsPsoFp32_.Reset();
@@ -397,6 +422,58 @@ bool D3D12Upscaler::CreateRootSignaturesAndPipelines() {
             if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&smaaWeightsPsoFp16_)), "CreateSmaaWeightsFp16")) supportsFp16_ = false;
             pso.CS = {kShaderSmaaBlendFp16, kShaderSmaaBlendFp16_size};
             if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&smaaBlendPsoFp16_)), "CreateSmaaBlendFp16")) supportsFp16_ = false;
+        }
+    }
+
+    // 1c. Game Detail CNN Compute Root Signature:
+    // [0] 8 constants b0, [1] CBV b1 (weights), [2] SRV t0, [3] SRV t1, [4] UAV u0
+    {
+        D3D12_DESCRIPTOR_RANGE1 rT0{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+        D3D12_DESCRIPTOR_RANGE1 rT1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+        D3D12_DESCRIPTOR_RANGE1 rU0{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+
+        D3D12_ROOT_PARAMETER1 params[5]{};
+        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[0].Constants = {0, 0, 8};
+        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[1].Descriptor = {1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+        params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[2].DescriptorTable = {1, &rT0};
+        params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[3].DescriptorTable = {1, &rT1};
+        params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[4].DescriptorTable = {1, &rU0};
+
+        D3D12_VERSIONED_ROOT_SIGNATURE_DESC rsd{};
+        rsd.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+        rsd.Desc_1_1.NumParameters = 5;
+        rsd.Desc_1_1.pParameters = params;
+
+        ComPtr<ID3DBlob> sigBlob, errBlob;
+        if (!HrOk(D3D12SerializeVersionedRootSignature(&rsd, &sigBlob, &errBlob), "SerializeCnnRS")) return false;
+        if (!HrOk(device_->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&cnnRootSig_)), "CreateCnnRS")) return false;
+
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
+        pso.pRootSignature = cnnRootSig_.Get();
+
+        pso.CS = {kShaderCnnL1Fp32, kShaderCnnL1Fp32_size};
+        if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&cnnL1PsoFp32_)), "CreateCnnL1Fp32")) return false;
+        pso.CS = {kShaderCnnL2Fp32, kShaderCnnL2Fp32_size};
+        if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&cnnL2PsoFp32_)), "CreateCnnL2Fp32")) return false;
+        pso.CS = {kShaderCnnL3Fp32, kShaderCnnL3Fp32_size};
+        if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&cnnL3PsoFp32_)), "CreateCnnL3Fp32")) return false;
+        pso.CS = {kShaderCnnReconFp32, kShaderCnnReconFp32_size};
+        if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&cnnReconPsoFp32_)), "CreateCnnReconFp32")) return false;
+
+        if (supportsFp16_) {
+            pso.CS = {kShaderCnnL1Fp16, kShaderCnnL1Fp16_size};
+            if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&cnnL1PsoFp16_)), "CreateCnnL1Fp16")) supportsFp16_ = false;
+            pso.CS = {kShaderCnnL2Fp16, kShaderCnnL2Fp16_size};
+            if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&cnnL2PsoFp16_)), "CreateCnnL2Fp16")) supportsFp16_ = false;
+            pso.CS = {kShaderCnnL3Fp16, kShaderCnnL3Fp16_size};
+            if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&cnnL3PsoFp16_)), "CreateCnnL3Fp16")) supportsFp16_ = false;
+            pso.CS = {kShaderCnnReconFp16, kShaderCnnReconFp16_size};
+            if (!HrOk(device_->CreateComputePipelineState(&pso, IID_PPV_ARGS(&cnnReconPsoFp16_)), "CreateCnnReconFp16")) supportsFp16_ = false;
         }
     }
 
@@ -725,6 +802,84 @@ bool D3D12Upscaler::EnsureSmaaResources(uint32_t srcW, uint32_t srcH) {
     return true;
 }
 
+bool D3D12Upscaler::EnsureCnnResources(uint32_t srcW, uint32_t srcH) {
+    if (srcW == 0 || srcH == 0) return false;
+
+    if (!cnnWeightsCb_) {
+        const uint64_t cbSize = AlignUp(static_cast<uint32_t>(sizeof(CnnWeightsCB)), 256);
+        auto hpDef = HeapProps(D3D12_HEAP_TYPE_DEFAULT);
+        auto hpUp  = HeapProps(D3D12_HEAP_TYPE_UPLOAD);
+        auto cbDesc = BufferDesc(cbSize);
+        if (!HrOk(device_->CreateCommittedResource(&hpDef, D3D12_HEAP_FLAG_NONE, &cbDesc,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&cnnWeightsCb_)), "CreateCnnWeightsCB")) {
+            return false;
+        }
+        ComPtr<ID3D12Resource> upBuf;
+        if (!HrOk(device_->CreateCommittedResource(&hpUp, D3D12_HEAP_FLAG_NONE, &cbDesc,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upBuf)), "CreateCnnWeightsUp")) {
+            return false;
+        }
+        void* p = nullptr;
+        upBuf->Map(0, nullptr, &p);
+        std::memcpy(p, &kGameDetailCnnWeights, sizeof(CnnWeightsCB));
+        upBuf->Unmap(0, nullptr);
+
+        allocators_[0]->Reset();
+        cmdList_->Reset(allocators_[0].Get(), nullptr);
+        cmdList_->CopyBufferRegion(cnnWeightsCb_.Get(), 0, upBuf.Get(), 0, cbSize);
+        auto b = TransitionBarrier(cnnWeightsCb_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        cmdList_->ResourceBarrier(1, &b);
+        cmdList_->Close();
+        ID3D12CommandList* lists[] = {cmdList_.Get()};
+        queue_->ExecuteCommandLists(1, lists);
+        WaitIdle();
+    }
+
+    if (cnnFeat1_ && srcW <= cnnCapW_ && srcH <= cnnCapH_) return true;
+
+    WaitIdle();
+    cnnFeat2_.Reset();
+    cnnFeat1_.Reset();
+
+    cnnCapW_ = std::max(srcW, cnnCapW_);
+    cnnCapH_ = std::max(srcH, cnnCapH_);
+
+    auto hpDef = HeapProps(D3D12_HEAP_TYPE_DEFAULT);
+    auto fDesc = Tex2DDesc(DXGI_FORMAT_R16G16B16A16_FLOAT, cnnCapW_, cnnCapH_, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+
+    if (!HrOk(device_->CreateCommittedResource(&hpDef, D3D12_HEAP_FLAG_NONE, &fDesc,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&cnnFeat1_)), "CreateCnnFeat1")) return false;
+    if (!HrOk(device_->CreateCommittedResource(&hpDef, D3D12_HEAP_FLAG_NONE, &fDesc,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&cnnFeat2_)), "CreateCnnFeat2")) return false;
+
+    cnnFeat1State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    cnnFeat2State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+    D3D12_CPU_DESCRIPTOR_HANDLE base = srvUavHeap_->GetCPUDescriptorHandleForHeapStart();
+    auto makeUav = [&](uint32_t slot, ID3D12Resource* res) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+        uav.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        D3D12_CPU_DESCRIPTOR_HANDLE h = base;
+        h.ptr += slot * srvDescSize_;
+        device_->CreateUnorderedAccessView(res, nullptr, &uav, h);
+    };
+    auto makeSrv = [&](uint32_t slot, ID3D12Resource* res) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = 1;
+        D3D12_CPU_DESCRIPTOR_HANDLE h = base;
+        h.ptr += slot * srvDescSize_;
+        device_->CreateShaderResourceView(res, &srv, h);
+    };
+
+    makeUav(16, cnnFeat1_.Get()); makeSrv(17, cnnFeat1_.Get());
+    makeUav(18, cnnFeat2_.Get()); makeSrv(19, cnnFeat2_.Get());
+    return true;
+}
+
 bool D3D12Upscaler::CreateSwapChainAndDComp(HWND overlayHwnd) {
     ComPtr<IDXGIFactory4> factory4;
     if (!HrOk(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory4)), "CreateDXGIFactory2")) return false;
@@ -893,8 +1048,12 @@ bool D3D12Upscaler::ProcessFrame(
     }
 
     const bool runSmaa = (cfg.aaMode == AntiAliasingMode::Smaa1x);
+    const bool runCnn  = (cfg.preset == UpscalePreset::GameDetailCnn);
     if (runSmaa && (srcWidth > smaaCapW_ || srcHeight > smaaCapH_)) {
         if (!EnsureSmaaResources(srcWidth, srcHeight)) return false;
+    }
+    if (runCnn && (srcWidth > cnnCapW_ || srcHeight > cnnCapH_)) {
+        if (!EnsureCnnResources(srcWidth, srcHeight)) return false;
     }
 
     if (extWaitFence && extWaitValue > 0) {
@@ -1008,10 +1167,7 @@ bool D3D12Upscaler::ProcessFrame(
         intermediateState_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     }
 
-    // Pass 1: EASU Compute
-    cmdList_->SetComputeRootSignature(easuRootSig_.Get());
-    cmdList_->SetPipelineState(useFp16 ? easuPsoFp16_.Get() : easuPsoFp32_.Get());
-
+    // Pass 1: Either Game Detail CNN (4 tiled passes) or Fast EASU (1 pass)
     EasuCB easuCb{};
     easuCb.srcW = srcWidth;
     easuCb.srcH = srcHeight;
@@ -1021,16 +1177,97 @@ bool D3D12Upscaler::ProcessFrame(
     easuCb.invSrcH = 1.0f / static_cast<float>(srcHeight);
     easuCb.srcOverDstX = static_cast<float>(srcWidth) / static_cast<float>(dstRect.width);
     easuCb.srcOverDstY = static_cast<float>(srcHeight) / static_cast<float>(dstRect.height);
-    cmdList_->SetComputeRoot32BitConstants(0, 8, &easuCb, 0);
 
     D3D12_GPU_DESCRIPTOR_HANDLE upInSrv = gpuBase;
     upInSrv.ptr += upscaleSrcSrvSlot * srvDescSize_;
     D3D12_GPU_DESCRIPTOR_HANDLE interUav = gpuBase;
     interUav.ptr += 4 * srvDescSize_;
-    cmdList_->SetComputeRootDescriptorTable(1, upInSrv);
-    cmdList_->SetComputeRootDescriptorTable(2, interUav);
 
-    cmdList_->Dispatch((easuCb.dstW + 7) / 8, (easuCb.dstH + 7) / 8, 1);
+    if (runCnn) {
+        auto hSlot = [&](uint32_t idx) {
+            D3D12_GPU_DESCRIPTOR_HANDLE g = gpuBase;
+            g.ptr += idx * srvDescSize_;
+            return g;
+        };
+
+        // Ensure feat1 & feat2 are UAV
+        {
+            D3D12_RESOURCE_BARRIER fBars[2]{};
+            uint32_t nf = 0;
+            if (cnnFeat1State_ != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+                fBars[nf++] = TransitionBarrier(cnnFeat1_.Get(), cnnFeat1State_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                cnnFeat1State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            }
+            if (cnnFeat2State_ != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+                fBars[nf++] = TransitionBarrier(cnnFeat2_.Get(), cnnFeat2State_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                cnnFeat2State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            }
+            if (nf > 0) cmdList_->ResourceBarrier(nf, fBars);
+        }
+
+        const UINT gx720 = (srcWidth + 15) / 16;
+        const UINT gy720 = (srcHeight + 15) / 16;
+        const UINT gxOut = (easuCb.dstW + 15) / 16;
+        const UINT gyOut = (easuCb.dstH + 15) / 16;
+
+        cmdList_->SetComputeRootSignature(cnnRootSig_.Get());
+        cmdList_->SetComputeRoot32BitConstants(0, 8, &easuCb, 0);
+        cmdList_->SetComputeRootConstantBufferView(1, cnnWeightsCb_->GetGPUVirtualAddress());
+
+        // L1: src -> feat1
+        cmdList_->SetPipelineState(useFp16 ? cnnL1PsoFp16_.Get() : cnnL1PsoFp32_.Get());
+        cmdList_->SetComputeRootDescriptorTable(2, upInSrv);
+        cmdList_->SetComputeRootDescriptorTable(4, hSlot(16));
+        cmdList_->Dispatch(gx720, gy720, 1);
+
+        {
+            auto b1 = TransitionBarrier(cnnFeat1_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            cmdList_->ResourceBarrier(1, &b1);
+            cnnFeat1State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        }
+
+        // L2: feat1 -> feat2
+        cmdList_->SetPipelineState(useFp16 ? cnnL2PsoFp16_.Get() : cnnL2PsoFp32_.Get());
+        cmdList_->SetComputeRootDescriptorTable(2, hSlot(17));
+        cmdList_->SetComputeRootDescriptorTable(4, hSlot(18));
+        cmdList_->Dispatch(gx720, gy720, 1);
+
+        {
+            D3D12_RESOURCE_BARRIER b2[2]{
+                TransitionBarrier(cnnFeat2_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                TransitionBarrier(cnnFeat1_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+            };
+            cmdList_->ResourceBarrier(2, b2);
+            cnnFeat2State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            cnnFeat1State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        }
+
+        // L3: feat2 + skip(feat1) -> feat1 in-place
+        cmdList_->SetPipelineState(useFp16 ? cnnL3PsoFp16_.Get() : cnnL3PsoFp32_.Get());
+        cmdList_->SetComputeRootDescriptorTable(2, hSlot(19));
+        cmdList_->SetComputeRootDescriptorTable(4, hSlot(16));
+        cmdList_->Dispatch(gx720, gy720, 1);
+
+        {
+            auto b3 = TransitionBarrier(cnnFeat1_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            cmdList_->ResourceBarrier(1, &b3);
+            cnnFeat1State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        }
+
+        // L4 Reconstruction: groupshared Catmull-Rom(src) + 12->3 phase-aware residual(feat1) -> intermediateTex_
+        cmdList_->SetPipelineState(useFp16 ? cnnReconPsoFp16_.Get() : cnnReconPsoFp32_.Get());
+        cmdList_->SetComputeRootDescriptorTable(2, upInSrv);
+        cmdList_->SetComputeRootDescriptorTable(3, hSlot(17));
+        cmdList_->SetComputeRootDescriptorTable(4, interUav);
+        cmdList_->Dispatch(gxOut, gyOut, 1);
+    } else {
+        cmdList_->SetComputeRootSignature(easuRootSig_.Get());
+        cmdList_->SetPipelineState(useFp16 ? easuPsoFp16_.Get() : easuPsoFp32_.Get());
+        cmdList_->SetComputeRoot32BitConstants(0, 8, &easuCb, 0);
+        cmdList_->SetComputeRootDescriptorTable(1, upInSrv);
+        cmdList_->SetComputeRootDescriptorTable(2, interUav);
+        cmdList_->Dispatch((easuCb.dstW + 7) / 8, (easuCb.dstH + 7) / 8, 1);
+    }
 
     // Transition intermediate -> PIXEL_SHADER_RESOURCE, input -> inputStateBeforeAfter
     {
