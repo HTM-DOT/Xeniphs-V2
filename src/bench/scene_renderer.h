@@ -87,6 +87,16 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtMono28_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtMono22_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtMono14_;
+
+    // Pre-baked text layouts for zero per-frame CPU layout allocation
+    std::vector<Microsoft::WRL::ComPtr<IDWriteTextLayout>> darkLayouts_;
+    std::vector<Microsoft::WRL::ComPtr<IDWriteTextLayout>> lightLayouts_;
+    std::vector<Microsoft::WRL::ComPtr<IDWriteTextLayout>> paraLayouts_;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> gridLayouts_[5][4];
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> fpsLayout_;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> msLayout_;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> dialALayout_;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> dialBLayout_;
 };
 
 bool SaveBgraPngWic(const std::string& path, uint32_t width, uint32_t height, const uint8_t* bgraData);

@@ -301,21 +301,23 @@ bool RunLive60HzUpscaleMode(
         return true;
     };
 
-    // Warmup 30 frames & detect whether Present(1,0) already VSync-throttles on this desktop
+    // Warmup 40 frames across ALL 4 scenarios so D2D/DirectWrite glyph caches & shaders are hot before f=0
     LARGE_INTEGER qpf{};
     QueryPerformanceFrequency(&qpf);
     const double qpcMs = 1000.0 / static_cast<double>(std::max<LONGLONG>(1, qpf.QuadPart));
+    const uint32_t quarter = std::max<uint32_t>(1, totalFrames / 4);
 
     LARGE_INTEGER w0{}, w1{};
-    for (int w = 0; w < 30; ++w) {
-        if (w == 10) QueryPerformanceCounter(&w0);
+    for (int w = 0; w < 40; ++w) {
+        if (w == 16) QueryPerformanceCounter(&w0);
         overlay.PumpMessages();
         WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
+        const uint32_t warmFrame = std::min<uint32_t>((static_cast<uint32_t>(w) % 4) * quarter, totalFrames - 1);
         double g = 0, c = 0, lm = 0, sm = 0;
-        if (!stepPipeline(0, true, false, g, c, lm, sm)) return false;
+        if (!stepPipeline(warmFrame, true, false, g, c, lm, sm)) return false;
     }
     QueryPerformanceCounter(&w1);
-    const double warmupAvgMs = (static_cast<double>(w1.QuadPart - w0.QuadPart) * qpcMs) / 20.0;
+    const double warmupAvgMs = (static_cast<double>(w1.QuadPart - w0.QuadPart) * qpcMs) / 24.0;
     const bool useExplicitVBlank = (warmupAvgMs < 12.0) && (dxgiOutput != nullptr);
     std::printf("  [Mode %s] warmup avg=%.2f ms/frame -> pacer=%s\n",
         modeTag.c_str(), warmupAvgMs, useExplicitVBlank ? "WaitForVBlank+DComp" : "WaitableSwapChain+Present(1,0)");
@@ -325,20 +327,28 @@ bool RunLive60HzUpscaleMode(
     recorder.Reserve(totalFrames);
     ProcessCpuMonitor cpuMon;
 
-    if (useExplicitVBlank) dxgiOutput->WaitForVBlank();
+    // Align prevTick cleanly on a VBlank wakeup after 2 flush frames
+    for (int a = 0; a < 2; ++a) {
+        overlay.PumpMessages();
+        double g = 0, c = 0, lm = 0, sm = 0;
+        if (!stepPipeline(0, true, false, g, c, lm, sm)) return false;
+        if (useExplicitVBlank) dxgiOutput->WaitForVBlank();
+        else WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
+    }
     LARGE_INTEGER prevTick{};
     QueryPerformanceCounter(&prevTick);
 
     for (uint32_t f = 0; f < totalFrames; ++f) {
         overlay.PumpMessages();
+
+        double gpuMs = 0.0, copyMs = 0.0, localMB = 0.0, sharedMB = 0.0;
+        if (!stepPipeline(f, true, false, gpuMs, copyMs, localMB, sharedMB)) return false;
+
         if (useExplicitVBlank) {
             dxgiOutput->WaitForVBlank();
         } else {
             WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
         }
-
-        double gpuMs = 0.0, copyMs = 0.0, localMB = 0.0, sharedMB = 0.0;
-        if (!stepPipeline(f, true, false, gpuMs, copyMs, localMB, sharedMB)) return false;
 
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);

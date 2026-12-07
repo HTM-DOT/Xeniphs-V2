@@ -13,7 +13,7 @@ namespace xeniphs {
 // Preallocates a 2-slot ring; zero per-frame heap allocations.
 class CrossAdapterBridge {
 public:
-    static constexpr uint32_t kRingSize = 2;
+    static constexpr uint32_t kRingSize = 3;
 
     CrossAdapterBridge() = default;
     ~CrossAdapterBridge();

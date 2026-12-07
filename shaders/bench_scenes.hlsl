@@ -162,14 +162,14 @@ float3 CalcNormal(float3 p, float t)
 float SoftShadow(float3 ro, float3 rd, float t)
 {
     float res = 1.0f;
-    float dist = 0.04f;
+    float dist = 0.05f;
     [loop]
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < 12; ++i)
     {
         float h = MapScene(ro + rd * dist, t).x;
         res = min(res, 8.0f * h / dist);
-        dist += clamp(h, 0.03f, 0.25f);
-        if (res < 0.005f || dist > 6.0f) break;
+        dist += clamp(h, 0.05f, 0.35f);
+        if (res < 0.01f || dist > 5.0f) break;
     }
     return saturate(res);
 }
@@ -186,11 +186,11 @@ float3 Eval3DShapesSample(float2 px, float2 res, float t)
     float dist = 0.0f;
     float matId = -1.0f;
     [loop]
-    for (int i = 0; i < 64; ++i)
+    for (int i = 0; i < 36; ++i)
     {
         float3 p = ro + rd * dist;
         float2 hit = MapScene(p, t);
-        if (hit.x < 0.002f)
+        if (hit.x < 0.004f)
         {
             matId = hit.y;
             break;
@@ -212,10 +212,12 @@ float3 Eval3DShapesSample(float2 px, float2 res, float t)
 
         if (matId < 0.5f)
         {
-            // Glossy checkerboard floor with smooth distance attenuation
-            float2 fp = floor(p.xz * 1.25f);
-            float chk = frac((fp.x + fp.y) * 0.5f) * 2.0f;
-            albedo = lerp(float3(0.14f, 0.16f, 0.20f), float3(0.55f, 0.58f, 0.64f), chk);
+            // Filtered checkerboard floor (analytical AA to avoid aliasing without 4x SSAA)
+            float2 coord = p.xz * 1.25f;
+            float2 w = max(abs(ddx(coord)) + abs(ddy(coord)), 0.001f);
+            float2 i2 = 2.0f * (abs(frac((coord - 0.5f * w) * 0.5f) - 0.5f) - abs(frac((coord + 0.5f * w) * 0.5f) - 0.5f)) / w;
+            float chk = 0.5f - 0.5f * i2.x * i2.y;
+            albedo = lerp(float3(0.14f, 0.16f, 0.20f), float3(0.55f, 0.58f, 0.64f), saturate(chk));
             shininess = 24.0f;
             specStrength = 0.20f;
         }
@@ -266,15 +268,13 @@ float4 PSMain(VSOut input) : SV_Target
         sum += EvalMotionSample(px + float2( 0.25f, -0.25f), res, t);
         sum += EvalMotionSample(px + float2(-0.25f,  0.25f), res, t);
         sum += EvalMotionSample(px + float2( 0.25f,  0.25f), res, t);
+        sum *= 0.25f;
     }
     else
     {
         float t = (float)(gFrameIdx >= 900 ? gFrameIdx - 900 : gFrameIdx) / 60.0f;
-        sum += Eval3DShapesSample(px + float2(-0.25f, -0.25f), res, t);
-        sum += Eval3DShapesSample(px + float2( 0.25f, -0.25f), res, t);
-        sum += Eval3DShapesSample(px + float2(-0.25f,  0.25f), res, t);
-        sum += Eval3DShapesSample(px + float2( 0.25f,  0.25f), res, t);
+        sum = Eval3DShapesSample(px, res, t);
     }
 
-    return float4(saturate(sum * 0.25f), 1.0f);
+    return float4(saturate(sum), 1.0f);
 }

@@ -160,9 +160,9 @@ std::vector<OcrCropGT> SceneRenderer::GetOcrGroundTruthForFrame(uint32_t frameId
             for (int c = 0; c < 4; ++c) {
                 char id[32]{};
                 std::snprintf(id, sizeof(id), "grid_r%d_c%d", r, c);
-                uint32_t gx = 76 + static_cast<uint32_t>(c) * 230;
-                uint32_t gy = 264 + static_cast<uint32_t>(r) * 140;
-                crops.push_back({id, "numbers", 22, gx, gy, 210, 60, kNumGridAscii[r][c]});
+                uint32_t gx = 78 + static_cast<uint32_t>(c) * 230;
+                uint32_t gy = 256 + static_cast<uint32_t>(r) * 140;
+                crops.push_back({id, "numbers", 22, gx, gy, 196, 72, kNumGridAscii[r][c]});
             }
         }
     }
@@ -254,15 +254,60 @@ bool SceneRenderer::Init(IDXGIAdapter1* adapter, uint32_t width, uint32_t height
             DWRITE_FONT_STRETCH_NORMAL, px, L"en-US", &outFmt), "CreateTextFormat");
     };
 
-    if (!makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 10.0f, fmt10_)) return false;
-    if (!makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.0f, fmt12_)) return false;
+    if (!makeFmt(L"Verdana",  DWRITE_FONT_WEIGHT_NORMAL,    10.0f, fmt10_)) return false;
+    if (!makeFmt(L"Verdana",  DWRITE_FONT_WEIGHT_NORMAL,    12.0f, fmt12_)) return false;
     if (!makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 16.0f, fmt16_)) return false;
     if (!makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 24.0f, fmt24_)) return false;
     if (!makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_BOLD,      36.0f, fmt36_)) return false;
     if (!makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL,    18.0f, fmtPara_)) return false;
-    if (!makeFmt(L"Consolas", DWRITE_FONT_WEIGHT_BOLD,      28.0f, fmtMono28_)) return false;
-    if (!makeFmt(L"Consolas", DWRITE_FONT_WEIGHT_SEMI_BOLD, 22.0f, fmtMono22_)) return false;
-    if (!makeFmt(L"Consolas", DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0f, fmtMono14_)) return false;
+    if (!makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_BOLD,      28.0f, fmtMono28_)) return false;
+    if (!makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 22.0f, fmtMono22_)) return false;
+    if (!makeFmt(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0f, fmtMono14_)) return false;
+
+    auto fmtForPx = [&](uint32_t px) -> IDWriteTextFormat* {
+        if (px <= 10) return fmt10_.Get();
+        if (px <= 12) return fmt12_.Get();
+        if (px <= 16) return fmt16_.Get();
+        if (px <= 24) return fmt24_.Get();
+        return fmt36_.Get();
+    };
+    for (const auto& l : kDarkLines) {
+        ComPtr<IDWriteTextLayout> lay;
+        if (FAILED(dwrite_->CreateTextLayout(l.wtext, static_cast<UINT32>(wcslen(l.wtext)), fmtForPx(l.fontPx), 1030.0f, l.h + 12.0f, &lay))) return false;
+        darkLayouts_.push_back(lay);
+    }
+    for (const auto& l : kLightLines) {
+        ComPtr<IDWriteTextLayout> lay;
+        if (FAILED(dwrite_->CreateTextLayout(l.wtext, static_cast<UINT32>(wcslen(l.wtext)), fmtForPx(l.fontPx), 1030.0f, l.h + 12.0f, &lay))) return false;
+        lightLayouts_.push_back(lay);
+    }
+    const wchar_t* paraLines[] = {
+        L"XENIPHS V2 SCROLLING TEXT BENCHMARK",
+        L"Edge-directed 12-tap EASU reconstructs diagonal glyph",
+        L"strokes cleanly without staircase aliasing or smear.",
+        L"Contrast-adaptive RCAS sharpens thin stems and serifs",
+        L"while strict neighborhood clamping suppresses haloing.",
+        L"Dual-GPU offload renders source frames on GTX 1650",
+        L"and runs FP16 compute upscaling on Intel Iris Xe 96 EU.",
+        L"Locked 60 Hz frame pacing guarantees smooth scrolling",
+        L"paragraphs at 1920x1080 with zero frames above 20 ms.",
+        L"Verify legibility at 10px, 12px, 16px, 24px, and 36px.",
+    };
+    for (const wchar_t* pl : paraLines) {
+        ComPtr<IDWriteTextLayout> lay;
+        if (FAILED(dwrite_->CreateTextLayout(pl, static_cast<UINT32>(wcslen(pl)), fmtPara_.Get(), 682.0f, 36.0f, &lay))) return false;
+        paraLayouts_.push_back(lay);
+    }
+    for (int r = 0; r < 5; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            const wchar_t* s = kNumGrid[r][c];
+            if (FAILED(dwrite_->CreateTextLayout(s, static_cast<UINT32>(wcslen(s)), fmtMono22_.Get(), 188.0f, 50.0f, &gridLayouts_[r][c]))) return false;
+        }
+    }
+    if (FAILED(dwrite_->CreateTextLayout(L"60.00 FPS", 9, fmtMono28_.Get(), 334.0f, 52.0f, &fpsLayout_))) return false;
+    if (FAILED(dwrite_->CreateTextLayout(L"16.67 MS", 8, fmtMono28_.Get(), 364.0f, 52.0f, &msLayout_))) return false;
+    if (FAILED(dwrite_->CreateTextLayout(L"DIAL A (FAST)", 13, fmtMono22_.Get(), 240.0f, 36.0f, &dialALayout_))) return false;
+    if (FAILED(dwrite_->CreateTextLayout(L"DIAL B (FINE)", 13, fmtMono22_.Get(), 240.0f, 36.0f, &dialBLayout_))) return false;
 
     return true;
 }
@@ -272,6 +317,16 @@ void SceneRenderer::Shutdown() {
         CloseHandle(sharedNtHandle_);
         sharedNtHandle_ = nullptr;
     }
+    dialBLayout_.Reset();
+    dialALayout_.Reset();
+    msLayout_.Reset();
+    fpsLayout_.Reset();
+    for (int r = 0; r < 5; ++r)
+        for (int c = 0; c < 4; ++c)
+            gridLayouts_[r][c].Reset();
+    paraLayouts_.clear();
+    lightLayouts_.clear();
+    darkLayouts_.clear();
     fmtMono14_.Reset();
     fmtMono22_.Reset();
     fmtMono28_.Reset();
@@ -337,24 +392,14 @@ bool SceneRenderer::RenderLettersScenario(uint32_t localFrame) {
     brush_->SetColor(HexColor(0xF3F6FA));
     d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(36, 540, 1116, 1044), 12, 12), brush_.Get());
 
-    auto fmtForPx = [&](uint32_t px) -> IDWriteTextFormat* {
-        if (px <= 10) return fmt10_.Get();
-        if (px <= 12) return fmt12_.Get();
-        if (px <= 16) return fmt16_.Get();
-        if (px <= 24) return fmt24_.Get();
-        return fmt36_.Get();
-    };
-
     brush_->SetColor(HexColor(0xF2F6FC));
-    for (const auto& l : kDarkLines) {
-        D2D1_RECT_F r = D2D1::RectF(60.0f, l.y, 1090.0f, l.y + l.h + 12.0f);
-        d2dCtx_->DrawTextW(l.wtext, static_cast<UINT32>(wcslen(l.wtext)), fmtForPx(l.fontPx), r, brush_.Get());
+    for (size_t i = 0; i < std::size(kDarkLines); ++i) {
+        d2dCtx_->DrawTextLayout(D2D1::Point2F(60.0f, kDarkLines[i].y), darkLayouts_[i].Get(), brush_.Get());
     }
 
     brush_->SetColor(HexColor(0x141820));
-    for (const auto& l : kLightLines) {
-        D2D1_RECT_F r = D2D1::RectF(60.0f, l.y, 1090.0f, l.y + l.h + 12.0f);
-        d2dCtx_->DrawTextW(l.wtext, static_cast<UINT32>(wcslen(l.wtext)), fmtForPx(l.fontPx), r, brush_.Get());
+    for (size_t i = 0; i < std::size(kLightLines); ++i) {
+        d2dCtx_->DrawTextLayout(D2D1::Point2F(60.0f, kLightLines[i].y), lightLayouts_[i].Get(), brush_.Get());
     }
 
     // Right panel: smoothly scrolling paragraph
@@ -364,24 +409,11 @@ bool SceneRenderer::RenderLettersScenario(uint32_t localFrame) {
 
     d2dCtx_->PushAxisAlignedClip(D2D1::RectF(1164, 48, 1868, 1026), D2D1_ANTIALIAS_MODE_ALIASED);
     const float scrollY = std::fmod(static_cast<float>(localFrame) * 1.6f, 640.0f);
-    const wchar_t* paraLines[] = {
-        L"XENIPHS V2 SCROLLING TEXT BENCHMARK",
-        L"Edge-directed 12-tap EASU reconstructs diagonal glyph",
-        L"strokes cleanly without staircase aliasing or smear.",
-        L"Contrast-adaptive RCAS sharpens thin stems and serifs",
-        L"while strict neighborhood clamping suppresses haloing.",
-        L"Dual-GPU offload renders source frames on GTX 1650",
-        L"and runs FP16 compute upscaling on Intel Iris Xe 96 EU.",
-        L"Locked 60 Hz frame pacing guarantees smooth scrolling",
-        L"paragraphs at 1920x1080 with zero frames above 20 ms.",
-        L"Verify legibility at 10px, 12px, 16px, 24px, and 36px.",
-    };
     for (int rep = 0; rep < 3; ++rep) {
-        for (int i = 0; i < 10; ++i) {
-            float y = 60.0f + static_cast<float>(rep * 420 + i * 38) - scrollY;
+        for (size_t i = 0; i < paraLayouts_.size(); ++i) {
+            float y = 60.0f + static_cast<float>(rep * 420 + static_cast<int>(i) * 38) - scrollY;
             brush_->SetColor(i == 0 ? HexColor(0x5EEAD4) : HexColor(0xE2E8F0));
-            d2dCtx_->DrawTextW(paraLines[i], static_cast<UINT32>(wcslen(paraLines[i])),
-                fmtPara_.Get(), D2D1::RectF(1176.0f, y, 1858.0f, y + 36.0f), brush_.Get());
+            d2dCtx_->DrawTextLayout(D2D1::Point2F(1176.0f, y), paraLayouts_[i].Get(), brush_.Get());
         }
     }
     d2dCtx_->PopAxisAlignedClip();
@@ -412,9 +444,9 @@ bool SceneRenderer::RenderNumbersScenario(uint32_t localFrame, uint32_t globalFr
     d2dCtx_->DrawTextW(hudBuf, static_cast<UINT32>(wcslen(hudBuf)), fmtMono28_.Get(), D2D1::RectF(476, 68, 910, 120), brush_.Get());
 
     brush_->SetColor(HexColor(0x4ADE80));
-    d2dCtx_->DrawTextW(L"60.00 FPS", 9, fmtMono28_.Get(), D2D1::RectF(966, 68, 1300, 120), brush_.Get());
+    d2dCtx_->DrawTextLayout(D2D1::Point2F(966, 68), fpsLayout_.Get(), brush_.Get());
     brush_->SetColor(HexColor(0x38BDF8));
-    d2dCtx_->DrawTextW(L"16.67 MS", 8, fmtMono28_.Get(), D2D1::RectF(1356, 68, 1720, 120), brush_.Get());
+    d2dCtx_->DrawTextLayout(D2D1::Point2F(1356, 68), msLayout_.Get(), brush_.Get());
 
     // Tabular 5x4 numeric grid (bottom-left)
     brush_->SetColor(HexColor(0x161D28));
@@ -427,9 +459,7 @@ bool SceneRenderer::RenderNumbersScenario(uint32_t localFrame, uint32_t globalFr
             brush_->SetColor(HexColor(0x1E2736));
             d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + 212.0f, y + 104.0f), 8, 8), brush_.Get());
             brush_->SetColor(HexColor(0xF1F5F9));
-            const wchar_t* s = kNumGrid[r][c];
-            d2dCtx_->DrawTextW(s, static_cast<UINT32>(wcslen(s)), fmtMono22_.Get(),
-                D2D1::RectF(x + 18.0f, y + 34.0f, x + 206.0f, y + 84.0f), brush_.Get());
+            d2dCtx_->DrawTextLayout(D2D1::Point2F(x + 18.0f, y + 34.0f), gridLayouts_[r][c].Get(), brush_.Get());
         }
     }
 

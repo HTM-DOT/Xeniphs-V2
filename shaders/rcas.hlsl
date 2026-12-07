@@ -88,7 +88,7 @@ float4 PSMain(VSOut input) : SV_Target
     F3 min5 = min(min4, e);
     F3 max5 = max(max4, e);
 
-    // Safe RCAS lobe limits keeping output strictly within [0, 1]
+    // Safe FidelityFX RCAS lobe limits keeping output strictly within [0, 1]
     F3 four = F3(4.0, 4.0, 4.0);
     F3 one3 = F3(1.0, 1.0, 1.0);
     F3 eps3 = F3(1e-3, 1e-3, 1e-3);
