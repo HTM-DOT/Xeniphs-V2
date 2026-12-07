@@ -8,13 +8,20 @@ RWTexture2D<float4> gOutputTex : register(u0);
 groupshared F3 sSrc[20][20];
 groupshared F4 sFeat[18][18];
 
-float Lanczos2Weight(float x)
+float4 Lanczos2Weights4(float t)
 {
-    float ax = abs(x);
-    if (ax < 1e-5f) return 1.0f;
-    if (ax >= 2.0f) return 0.0f;
-    float pix = 3.14159265f * ax;
-    return (sin(pix) * sin(0.5f * pix)) / (0.5f * pix * pix);
+    if (t < 1e-4f) return float4(0.0f, 1.0f, 0.0f, 0.0f);
+    if (t > 0.9999f) return float4(0.0f, 0.0f, 1.0f, 0.0f);
+    float s, c;
+    sincos(1.57079633f * t, s, c);
+    float scc = s * c * c;
+    float ssc = s * s * c;
+    float x0 = 1.0f + t;
+    float x1 = t;
+    float x2 = 1.0f - t;
+    float x3 = 2.0f - t;
+    float4 w = float4(-scc / (x0 * x0), ssc / (x1 * x1), scc / (x2 * x2), -ssc / (x3 * x3));
+    return w * rcp(w.x + w.y + w.z + w.w);
 }
 
 F3 LoadSrcDirect(int2 p, int2 maxSrc)
@@ -68,19 +75,8 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
     int2 base = int2(floor(srcCoord));
     float2 pp = srcCoord - float2(base);
 
-    float4 wx = float4(
-        Lanczos2Weight(pp.x + 1.0f),
-        Lanczos2Weight(pp.x),
-        Lanczos2Weight(1.0f - pp.x),
-        Lanczos2Weight(2.0f - pp.x));
-    wx /= max(wx.x + wx.y + wx.z + wx.w, 1e-5f);
-
-    float4 wy = float4(
-        Lanczos2Weight(pp.y + 1.0f),
-        Lanczos2Weight(pp.y),
-        Lanczos2Weight(1.0f - pp.y),
-        Lanczos2Weight(2.0f - pp.y));
-    wy /= max(wy.x + wy.y + wy.z + wy.w, 1e-5f);
+    float4 wx = Lanczos2Weights4(pp.x);
+    float4 wy = Lanczos2Weights4(pp.y);
 
     float3 lanczosBase = float3(0.0f, 0.0f, 0.0f);
     float3 f = float3(0.0f, 0.0f, 0.0f);
@@ -92,24 +88,25 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
     if (useSlm)
     {
         int2 ls = base - srcOrigin;
-        [unroll]
-        for (int ry = 0; ry < 4; ++ry)
-        {
-            float3 rowSum = float3(0.0f, 0.0f, 0.0f);
-            float wArr[4] = { wx.x, wx.y, wx.z, wx.w };
-            [unroll]
-            for (int rx = 0; rx < 4; ++rx)
-            {
-                float3 tapCol = float3(sSrc[ls.y + ry - 1][ls.x + rx - 1]);
-                rowSum += tapCol * wArr[rx];
-                if (ry == 1 && rx == 1) f = tapCol;
-                if (ry == 1 && rx == 2) g = tapCol;
-                if (ry == 2 && rx == 1) j = tapCol;
-                if (ry == 2 && rx == 2) k = tapCol;
-            }
-            float wyArr[4] = { wy.x, wy.y, wy.z, wy.w };
-            lanczosBase += rowSum * wyArr[ry];
-        }
+        float3 r0 = float3(sSrc[ls.y - 1][ls.x - 1]) * wx.x + float3(sSrc[ls.y - 1][ls.x + 0]) * wx.y
+                  + float3(sSrc[ls.y - 1][ls.x + 1]) * wx.z + float3(sSrc[ls.y - 1][ls.x + 2]) * wx.w;
+
+        float3 t10 = float3(sSrc[ls.y + 0][ls.x - 1]);
+        f          = float3(sSrc[ls.y + 0][ls.x + 0]);
+        g          = float3(sSrc[ls.y + 0][ls.x + 1]);
+        float3 t13 = float3(sSrc[ls.y + 0][ls.x + 2]);
+        float3 r1 = t10 * wx.x + f * wx.y + g * wx.z + t13 * wx.w;
+
+        float3 t20 = float3(sSrc[ls.y + 1][ls.x - 1]);
+        j          = float3(sSrc[ls.y + 1][ls.x + 0]);
+        k          = float3(sSrc[ls.y + 1][ls.x + 1]);
+        float3 t23 = float3(sSrc[ls.y + 1][ls.x + 2]);
+        float3 r2 = t20 * wx.x + j * wx.y + k * wx.z + t23 * wx.w;
+
+        float3 r3 = float3(sSrc[ls.y + 2][ls.x - 1]) * wx.x + float3(sSrc[ls.y + 2][ls.x + 0]) * wx.y
+                  + float3(sSrc[ls.y + 2][ls.x + 1]) * wx.z + float3(sSrc[ls.y + 2][ls.x + 2]) * wx.w;
+
+        lanczosBase = r0 * wy.x + r1 * wy.y + r2 * wy.z + r3 * wy.w;
 
         int2 lf = base - featOrigin;
         f00 = float4(sFeat[lf.y + 0][lf.x + 0]);
@@ -119,24 +116,25 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
     }
     else
     {
-        [unroll]
-        for (int ry = 0; ry < 4; ++ry)
-        {
-            float3 rowSum = float3(0.0f, 0.0f, 0.0f);
-            float wArr[4] = { wx.x, wx.y, wx.z, wx.w };
-            [unroll]
-            for (int rx = 0; rx < 4; ++rx)
-            {
-                float3 tapCol = float3(LoadSrcDirect(base + int2(rx - 1, ry - 1), maxSrc));
-                rowSum += tapCol * wArr[rx];
-                if (ry == 1 && rx == 1) f = tapCol;
-                if (ry == 1 && rx == 2) g = tapCol;
-                if (ry == 2 && rx == 1) j = tapCol;
-                if (ry == 2 && rx == 2) k = tapCol;
-            }
-            float wyArr[4] = { wy.x, wy.y, wy.z, wy.w };
-            lanczosBase += rowSum * wyArr[ry];
-        }
+        float3 r0 = float3(LoadSrcDirect(base + int2(-1, -1), maxSrc)) * wx.x + float3(LoadSrcDirect(base + int2(0, -1), maxSrc)) * wx.y
+                  + float3(LoadSrcDirect(base + int2( 1, -1), maxSrc)) * wx.z + float3(LoadSrcDirect(base + int2(2, -1), maxSrc)) * wx.w;
+
+        float3 t10 = float3(LoadSrcDirect(base + int2(-1, 0), maxSrc));
+        f          = float3(LoadSrcDirect(base + int2( 0, 0), maxSrc));
+        g          = float3(LoadSrcDirect(base + int2( 1, 0), maxSrc));
+        float3 t13 = float3(LoadSrcDirect(base + int2( 2, 0), maxSrc));
+        float3 r1 = t10 * wx.x + f * wx.y + g * wx.z + t13 * wx.w;
+
+        float3 t20 = float3(LoadSrcDirect(base + int2(-1, 1), maxSrc));
+        j          = float3(LoadSrcDirect(base + int2( 0, 1), maxSrc));
+        k          = float3(LoadSrcDirect(base + int2( 1, 1), maxSrc));
+        float3 t23 = float3(LoadSrcDirect(base + int2( 2, 1), maxSrc));
+        float3 r2 = t20 * wx.x + j * wx.y + k * wx.z + t23 * wx.w;
+
+        float3 r3 = float3(LoadSrcDirect(base + int2(-1, 2), maxSrc)) * wx.x + float3(LoadSrcDirect(base + int2(0, 2), maxSrc)) * wx.y
+                  + float3(LoadSrcDirect(base + int2( 1, 2), maxSrc)) * wx.z + float3(LoadSrcDirect(base + int2(2, 2), maxSrc)) * wx.w;
+
+        lanczosBase = r0 * wy.x + r1 * wy.y + r2 * wy.z + r3 * wy.w;
 
         f00 = float4(LoadFeatDirect(base + int2(0, 0), maxSrc));
         f10 = float4(LoadFeatDirect(base + int2(1, 0), maxSrc));

@@ -35,7 +35,7 @@ float2 LoadEdge(int2 p, int2 maxC)
 uint SearchLeft(int2 p, int2 maxC)
 {
     uint d = 0;
-    [unroll]
+    [loop]
     for (int i = 1; i <= kMaxSearchSteps; ++i)
     {
         float2 e = LoadEdge(p + int2(-i, 0), maxC);
@@ -48,7 +48,7 @@ uint SearchLeft(int2 p, int2 maxC)
 uint SearchRight(int2 p, int2 maxC)
 {
     uint d = 0;
-    [unroll]
+    [loop]
     for (int i = 1; i <= kMaxSearchSteps; ++i)
     {
         float2 e = LoadEdge(p + int2(i, 0), maxC);
@@ -61,7 +61,7 @@ uint SearchRight(int2 p, int2 maxC)
 uint SearchUp(int2 p, int2 maxC)
 {
     uint d = 0;
-    [unroll]
+    [loop]
     for (int i = 1; i <= kMaxSearchSteps; ++i)
     {
         float2 e = LoadEdge(p + int2(0, -i), maxC);
@@ -74,7 +74,7 @@ uint SearchUp(int2 p, int2 maxC)
 uint SearchDown(int2 p, int2 maxC)
 {
     uint d = 0;
-    [unroll]
+    [loop]
     for (int i = 1; i <= kMaxSearchSteps; ++i)
     {
         float2 e = LoadEdge(p + int2(0, i), maxC);

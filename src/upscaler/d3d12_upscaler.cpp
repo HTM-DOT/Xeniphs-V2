@@ -1226,38 +1226,22 @@ bool D3D12Upscaler::ProcessFrame(
             cnnFeat1State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         }
 
-        // L2: feat1 -> feat2
+        // Fused L2 + L3 + skip in groupshared SLM: feat1 -> feat2
         cmdList_->SetPipelineState(useFp16 ? cnnL2PsoFp16_.Get() : cnnL2PsoFp32_.Get());
         cmdList_->SetComputeRootDescriptorTable(2, hSlot(17));
         cmdList_->SetComputeRootDescriptorTable(4, hSlot(18));
         cmdList_->Dispatch(gx720, gy720, 1);
 
         {
-            D3D12_RESOURCE_BARRIER b2[2]{
-                TransitionBarrier(cnnFeat2_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-                TransitionBarrier(cnnFeat1_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
-            };
-            cmdList_->ResourceBarrier(2, b2);
+            auto b2 = TransitionBarrier(cnnFeat2_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            cmdList_->ResourceBarrier(1, &b2);
             cnnFeat2State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-            cnnFeat1State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         }
 
-        // L3: feat2 + skip(feat1) -> feat1 in-place
-        cmdList_->SetPipelineState(useFp16 ? cnnL3PsoFp16_.Get() : cnnL3PsoFp32_.Get());
-        cmdList_->SetComputeRootDescriptorTable(2, hSlot(19));
-        cmdList_->SetComputeRootDescriptorTable(4, hSlot(16));
-        cmdList_->Dispatch(gx720, gy720, 1);
-
-        {
-            auto b3 = TransitionBarrier(cnnFeat1_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            cmdList_->ResourceBarrier(1, &b3);
-            cnnFeat1State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        }
-
-        // L4 Reconstruction: groupshared Catmull-Rom(src) + 12->3 phase-aware residual(feat1) -> intermediateTex_
+        // L4 Reconstruction: groupshared 4x4 Lanczos2(src) + C^0 8->3 residual(feat2) -> intermediateTex_
         cmdList_->SetPipelineState(useFp16 ? cnnReconPsoFp16_.Get() : cnnReconPsoFp32_.Get());
         cmdList_->SetComputeRootDescriptorTable(2, upInSrv);
-        cmdList_->SetComputeRootDescriptorTable(3, hSlot(17));
+        cmdList_->SetComputeRootDescriptorTable(3, hSlot(19));
         cmdList_->SetComputeRootDescriptorTable(4, interUav);
         cmdList_->Dispatch(gxOut, gyOut, 1);
     } else {
