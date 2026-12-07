@@ -2,6 +2,12 @@
 #include "common/gpu_selector.h"
 #include "common/metrics.h"
 #include "upscaler/d3d12_upscaler.h"
+#include "upscaler/wgc_capture.h"
+#include "upscaler/overlay_window.h"
+#include <dwmapi.h>
+#include <windows.graphics.capture.interop.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Capture.h>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -228,13 +234,191 @@ void TestUpscalerBothGpus() {
     RunUpscalerSuiteOnAdapter(GpuPreferenceMode::DiscreteGpu, "GTX 1650 (dGPU)");
 }
 
+LRESULT CALLBACK DummyTestWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH br = CreateSolidBrush(RGB(40, 200, 120));
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void TestWgcAndOverlay(bool requireWgc) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = &DummyTestWndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"XeniphsDummyTargetClass";
+    RegisterClassExW(&wc);
+
+    RECT adj{0, 0, 1280, 720};
+    AdjustWindowRectEx(&adj, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    HWND target = CreateWindowExW(
+        0, L"XeniphsDummyTargetClass", L"XeniphsDummy720p",
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        50, 50, adj.right - adj.left, adj.bottom - adj.top,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(target != nullptr);
+    ShowWindow(target, SW_SHOW);
+    UpdateWindow(target);
+
+    ComPtr<IDXGIAdapter1> adapter;
+    AdapterInfo info{};
+    CHECK(SUCCEEDED(SelectAdapter(GpuPreferenceMode::Auto, nullptr, adapter, info)));
+
+    OverlayWindow overlay;
+    CHECK(overlay.Create(target));
+    DWORD aff = 0;
+    CHECK(GetWindowDisplayAffinity(overlay.Hwnd(), &aff) && aff == WDA_EXCLUDEFROMCAPTURE);
+    CHECK(overlay.Width() == 1920 && overlay.Height() == 1080);
+
+    D3D12Upscaler up;
+    CHECK(up.Init(adapter.Get(), info, overlay.Width(), overlay.Height(), overlay.Hwnd(), true));
+
+    // Always test the D3D11->D3D12 NT-shared ring + cropBox + shared fence + DirectComposition present
+    {
+        WgcCapture ringCap;
+        CHECK(ringCap.InitSharedRingOnly(adapter.Get(), up.Device(), 1280, 720));
+
+        // Create a 1296x760 D3D11 texture with 8px left border and 32px titlebar, client area filled BGRA=(120,200,40,255)
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = 1296;
+        td.Height = 760;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_IMMUTABLE;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+        std::vector<uint8_t> pixels(1296ULL * 760 * 4, 0);
+        for (uint32_t y = 32; y < 752; ++y) {
+            for (uint32_t x = 8; x < 1288; ++x) {
+                size_t idx = (static_cast<size_t>(y) * 1296 + x) * 4;
+                pixels[idx + 0] = 120;
+                pixels[idx + 1] = 200;
+                pixels[idx + 2] = 40;
+                pixels[idx + 3] = 255;
+            }
+        }
+        D3D11_SUBRESOURCE_DATA initData{pixels.data(), 1296 * 4, 0};
+        ComPtr<ID3D11Texture2D> src11;
+        CHECK(SUCCEEDED(ringCap.D3D11Device()->CreateTexture2D(&td, &initData, &src11)));
+
+        D3D11_BOX crop{8, 32, 0, 1288, 752, 1};
+        UpscalerConfig cfg{};
+        cfg.sharpness = 0.35f;
+        cfg.aspectRatioLock = true;
+        cfg.cursorScalingClip = true;
+
+        bool ringPixelMatch = false;
+        for (int f = 0; f < 6; ++f) {
+            uint32_t slot = 0;
+            ID3D12Resource* d12Tex = nullptr;
+            uint64_t fv = 0;
+            double copyMs = 0.0;
+            CHECK(ringCap.CopyFromD3D11Texture(src11.Get(), crop, slot, d12Tex, fv, copyMs));
+            WaitForSingleObject(up.WaitableSwapChainObject(), 100);
+            GpuTimingResult timing{};
+            const bool readback = (f == 5);
+            CHECK(up.ProcessFrame(slot, d12Tex, 1280, 720, cfg, D3D12_RESOURCE_STATE_COMMON,
+                ringCap.SharedFence(), fv, true, readback, nullptr, timing));
+            if (readback) {
+                std::vector<uint8_t> out;
+                CHECK(up.ReadbackLastFrameBGRA(out));
+                size_t mid = (static_cast<size_t>(540) * 1920 + 960) * 4;
+                ringPixelMatch =
+                    std::abs(static_cast<int>(out[mid + 0]) - 120) <= 4 &&
+                    std::abs(static_cast<int>(out[mid + 1]) - 200) <= 4 &&
+                    std::abs(static_cast<int>(out[mid + 2]) - 40) <= 4;
+            }
+        }
+        CHECK(ringPixelMatch);
+        std::printf("  [SharedRing+Overlay+DComp] 1280x720 cropped from 1296x760 -> 1080p match=%d\n",
+            ringPixelMatch ? 1 : 0);
+    }
+
+    // Live WGC capture check when running on the active input desktop (or --require-wgc)
+    if (IsRunningOnInputDesktop() || requireWgc) {
+        WgcCapture wgc;
+        CHECK(wgc.Init(adapter.Get(), up.Device(), target, false));
+        UpscalerConfig cfg{};
+        cfg.sharpness = 0.35f;
+        cfg.aspectRatioLock = true;
+
+        uint32_t capturedFrames = 0;
+        uint32_t capW = 0, capH = 0;
+        bool gotPixels = false;
+        const DWORD tStart = GetTickCount();
+        while (capturedFrames < 10 && (GetTickCount() - tStart) < 3000) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            overlay.PumpMessages();
+            uint32_t slot = 0;
+            ID3D12Resource* tex = nullptr;
+            uint32_t cw = 0, ch = 0;
+            uint64_t fv = 0;
+            bool hasValid = false;
+            double copyMs = 0.0;
+            if (wgc.AcquireLatestFrame(slot, tex, cw, ch, fv, hasValid, copyMs)) {
+                capW = cw;
+                capH = ch;
+                GpuTimingResult timing{};
+                const bool copyBack = (capturedFrames == 5);
+                CHECK(up.ProcessFrame(slot, tex, cw, ch, cfg, D3D12_RESOURCE_STATE_COMMON,
+                    wgc.SharedFence(), fv, true, copyBack, nullptr, timing));
+                if (copyBack) {
+                    std::vector<uint8_t> out;
+                    CHECK(up.ReadbackLastFrameBGRA(out));
+                    size_t mid = (static_cast<size_t>(540) * 1920 + 960) * 4;
+                    gotPixels =
+                        std::abs(static_cast<int>(out[mid + 0]) - 120) <= 6 &&
+                        std::abs(static_cast<int>(out[mid + 1]) - 200) <= 6 &&
+                        std::abs(static_cast<int>(out[mid + 2]) - 40) <= 6;
+                }
+                ++capturedFrames;
+            } else {
+                Sleep(5);
+            }
+        }
+        std::printf("  [WGC Live] captured=%u frames, client=%ux%u, pixelMatch=%d\n",
+            capturedFrames, capW, capH, gotPixels ? 1 : 0);
+        CHECK(capturedFrames >= 6);
+        CHECK(capW == 1280 && capH == 720);
+        CHECK(gotPixels);
+        wgc.Shutdown();
+    } else {
+        std::printf("  [INFO] Non-input sandbox desktop detected; live WGC session skipped (verified D3D11->D3D12 shared ring + WDA_EXCLUDEFROMCAPTURE + DComp)\n");
+    }
+
+    OverlayWindow::ReleaseCursorClip();
+    up.Shutdown();
+    overlay.Destroy();
+    DestroyWindow(target);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+
     std::string filter;
+    bool requireWgc = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strncmp(argv[i], "--filter=", 9) == 0) {
             filter = argv[i] + 9;
+        } else if (std::strcmp(argv[i], "--require-wgc") == 0) {
+            requireWgc = true;
         }
     }
 
@@ -242,6 +426,7 @@ int main(int argc, char** argv) {
     if (FilterMatches(filter, "gpu")) TestGpuSelector();
     if (FilterMatches(filter, "metrics")) TestMetricsRecorder();
     if (FilterMatches(filter, "upscaler")) TestUpscalerBothGpus();
+    if (FilterMatches(filter, "wgc")) TestWgcAndOverlay(requireWgc);
 
     std::printf("Unit test assertions: %d passed, %d failed\n", gPass, gFail);
     return (gFail == 0) ? 0 : 1;
