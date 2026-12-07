@@ -131,6 +131,8 @@ void RunUpscalerSuiteOnAdapter(GpuPreferenceMode mode, const char* label) {
     CHECK(tex != nullptr);
 
     UpscalerConfig cfg{};
+    cfg.preset = UpscalePreset::FastEasu;
+    cfg.aaMode = AntiAliasingMode::Off;
     cfg.sharpness = 0.5f;
     cfg.forceFp32 = false;
     GpuTimingResult timing{};
@@ -466,6 +468,84 @@ void TestCursorGuardAndClip() {
     std::printf("  [CursorGuard] IsCursorCaptureEnabled gating & RAII ClipCursor verified\n");
 }
 
+void TestSmaa1xBothGpus() {
+    auto runSmaa = [&](GpuPreferenceMode mode, const char* label, double maxSmaaMs) {
+        ComPtr<IDXGIAdapter1> adapter;
+        AdapterInfo info{};
+        CHECK(SUCCEEDED(SelectAdapter(mode, nullptr, adapter, info)));
+        D3D12Upscaler up;
+        CHECK(up.Init(adapter.Get(), info, 1920, 1080, nullptr, true));
+
+        // 720p shallow-angle (14 deg) aliased white bar on dark slate
+        const uint32_t srcW = 1280, srcH = 720;
+        std::vector<uint8_t> src(static_cast<size_t>(srcW) * srcH * 4, 0);
+        for (uint32_t y = 0; y < srcH; ++y) {
+            for (uint32_t x = 0; x < srcW; ++x) {
+                float d = (static_cast<float>(y) - 180.0f) - 0.25f * static_cast<float>(x);
+                uint8_t v = (std::abs(d) < 12.0f) ? 240 : 20;
+                size_t idx = (static_cast<size_t>(y) * srcW + x) * 4;
+                src[idx + 0] = v; src[idx + 1] = v; src[idx + 2] = v; src[idx + 3] = 255;
+            }
+        }
+        ID3D12Resource* tex = up.EnsureTestInputTexture(srcW, srcH, src.data());
+        CHECK(tex != nullptr);
+
+        UpscalerConfig cfgOff{};
+        cfgOff.preset = UpscalePreset::FastEasu;
+        cfgOff.aaMode = AntiAliasingMode::Off;
+        cfgOff.sharpness = 0.0f;
+        GpuTimingResult tOff{};
+        CHECK(up.ProcessFrame(0, tex, srcW, srcH, cfgOff, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, tOff));
+        std::vector<uint8_t> outOff;
+        CHECK(up.ReadbackLastFrameBGRA(outOff));
+
+        UpscalerConfig cfgOn = cfgOff;
+        cfgOn.aaMode = AntiAliasingMode::Smaa1x;
+        GpuTimingResult tOn{};
+        CHECK(up.ProcessFrame(0, tex, srcW, srcH, cfgOn, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, tOn));
+        std::vector<uint8_t> outOn16;
+        CHECK(up.ReadbackLastFrameBGRA(outOn16));
+
+        cfgOn.forceFp32 = true;
+        CHECK(up.ProcessFrame(0, tex, srcW, srcH, cfgOn, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, tOn));
+        std::vector<uint8_t> outOn32;
+        CHECK(up.ReadbackLastFrameBGRA(outOn32));
+        cfgOn.forceFp32 = false;
+
+        // Verify FP16 vs FP32 equivalence and count intermediate AA gray pixels along the diagonal edge
+        int maxDelta = 0;
+        int aaGraysOff = 0, aaGraysOn = 0;
+        for (uint32_t y = 200; y < 850; ++y) {
+            for (uint32_t x = 100; x < 1800; ++x) {
+                size_t idx = (static_cast<size_t>(y) * 1920 + x) * 4;
+                maxDelta = std::max(maxDelta, std::abs(static_cast<int>(outOn16[idx]) - static_cast<int>(outOn32[idx])));
+                if (outOff[idx] > 35 && outOff[idx] < 225) ++aaGraysOff;
+                if (outOn16[idx] > 35 && outOn16[idx] < 225) ++aaGraysOn;
+            }
+        }
+        CHECK(maxDelta <= 2);
+        CHECK(aaGraysOn > aaGraysOff);
+
+        // Warmed-up 120-frame isolated SMAA timing
+        double sumSmaa = 0.0;
+        uint32_t cnt = 0;
+        for (int f = 0; f < 140; ++f) {
+            CHECK(up.ProcessFrame(0, tex, srcW, srcH, cfgOn, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, false, nullptr, tOn));
+            if (f >= 20) {
+                sumSmaa += tOn.smaaMs;
+                ++cnt;
+            }
+        }
+        up.WaitIdle();
+        const double avgSmaa = sumSmaa / std::max<uint32_t>(1, cnt);
+        std::printf("  [SMAA 1x %s] avg=%.3f ms (budget<=%.2f ms), aaGrays Off=%d -> On=%d, FP16vs32 maxDelta=%d\n",
+            label, avgSmaa, maxSmaaMs, aaGraysOff, aaGraysOn, maxDelta);
+        CHECK(avgSmaa > 0.0 && avgSmaa <= maxSmaaMs);
+    };
+    runSmaa(GpuPreferenceMode::Auto, "Iris Xe", 0.90);
+    runSmaa(GpuPreferenceMode::DiscreteGpu, "GTX 1650", 0.90);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -486,6 +566,7 @@ int main(int argc, char** argv) {
     if (FilterMatches(filter, "gpu")) TestGpuSelector();
     if (FilterMatches(filter, "metrics")) TestMetricsRecorder();
     if (FilterMatches(filter, "upscaler")) TestUpscalerBothGpus();
+    if (FilterMatches(filter, "smaa")) TestSmaa1xBothGpus();
     if (FilterMatches(filter, "wgc")) TestWgcAndOverlay(requireWgc);
     if (FilterMatches(filter, "cursor")) TestCursorGuardAndClip();
 

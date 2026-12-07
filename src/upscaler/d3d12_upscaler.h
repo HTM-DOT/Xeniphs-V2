@@ -14,6 +14,7 @@ namespace xeniphs {
 
 struct GpuTimingResult {
     double gpuUpscaleMs = 0.0;
+    double smaaMs = 0.0;
     double localMemMB = 0.0;
     double sharedMemMB = 0.0;
 };
@@ -82,6 +83,7 @@ public:
 private:
     bool CreateRootSignaturesAndPipelines();
     bool CreateIntermediateAndHudResources();
+    bool EnsureSmaaResources(uint32_t srcW, uint32_t srcH);
     bool CreateSwapChainAndDComp(HWND overlayHwnd);
     void UpdateHudVertices(const char* text);
     void WaitForFenceValue(uint64_t value);
@@ -116,12 +118,31 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> easuPsoFp16_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> easuPsoFp32_;
 
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> smaaRootSig_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> smaaEdgePsoFp16_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> smaaEdgePsoFp32_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> smaaWeightsPsoFp16_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> smaaWeightsPsoFp32_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> smaaBlendPsoFp16_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> smaaBlendPsoFp32_;
+
     Microsoft::WRL::ComPtr<ID3D12RootSignature> rcasRootSig_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> rcasPsoFp16_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> rcasPsoFp32_;
 
     Microsoft::WRL::ComPtr<ID3D12RootSignature> hudRootSig_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> hudPso_;
+
+    // Preallocated SMAA 720p resources + LUT
+    uint32_t smaaCapW_ = 0;
+    uint32_t smaaCapH_ = 0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> smaaAreaTex_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> smaaEdgesTex_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> smaaBlendTex_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> smaaOutTex_;
+    D3D12_RESOURCE_STATES smaaEdgesState_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    D3D12_RESOURCE_STATES smaaBlendState_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    D3D12_RESOURCE_STATES smaaOutState_   = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
     // Preallocated intermediate + offscreen + readback
     Microsoft::WRL::ComPtr<ID3D12Resource> intermediateTex_;
