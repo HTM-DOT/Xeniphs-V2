@@ -26,7 +26,13 @@ namespace {
 struct MmcssGuard {
     HANDLE task = nullptr;
     bool timer = false;
+    DWORD prevProc = 0;
+    int prevThread = 0;
     MmcssGuard() {
+        prevProc = GetPriorityClass(GetCurrentProcess());
+        SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+        prevThread = GetThreadPriority(GetCurrentThread());
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         DWORD idx = 0;
         task = AvSetMmThreadCharacteristicsW(L"Games", &idx);
         timer = (timeBeginPeriod(1) == TIMERR_NOERROR);
@@ -34,6 +40,8 @@ struct MmcssGuard {
     ~MmcssGuard() {
         if (timer) timeEndPeriod(1);
         if (task) AvRevertMmThreadCharacteristics(task);
+        if (prevThread != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), prevThread);
+        if (prevProc != 0) SetPriorityClass(GetCurrentProcess(), prevProc);
     }
 };
 
@@ -325,6 +333,8 @@ bool RunLive60HzUpscaleMode(
     // Pass 1: Pure real-time 60 Hz timed run (ZERO disk I/O inside this loop!)
     FrameMetricsRecorder recorder;
     recorder.Reserve(totalFrames);
+    std::vector<double> hwPresentIntervals;
+    hwPresentIntervals.reserve(totalFrames);
     ProcessCpuMonitor cpuMon;
 
     // Align prevTick cleanly on a VBlank wakeup after 2 flush frames
@@ -337,6 +347,9 @@ bool RunLive60HzUpscaleMode(
     }
     LARGE_INTEGER prevTick{};
     QueryPerformanceCounter(&prevTick);
+    int64_t lastSyncQpc = 0;
+    uint32_t lastSyncRef = 0;
+    upscaler.QueryLastPresentSyncQpc(lastSyncQpc, lastSyncRef);
 
     for (uint32_t f = 0; f < totalFrames; ++f) {
         overlay.PumpMessages();
@@ -355,6 +368,16 @@ bool RunLive60HzUpscaleMode(
         const double dtMs = static_cast<double>(now.QuadPart - prevTick.QuadPart) * qpcMs;
         prevTick = now;
 
+        int64_t sq = 0;
+        uint32_t sr = 0;
+        if (upscaler.QueryLastPresentSyncQpc(sq, sr) && sr > lastSyncRef) {
+            if (lastSyncQpc > 0 && sq > lastSyncQpc) {
+                hwPresentIntervals.push_back(static_cast<double>(sq - lastSyncQpc) * qpcMs);
+            }
+            lastSyncQpc = sq;
+            lastSyncRef = sr;
+        }
+
         FrameTimingSample sample{};
         sample.frameIndex = f;
         sample.frameTimeMs = dtMs;
@@ -371,13 +394,59 @@ bool RunLive60HzUpscaleMode(
 
     const std::string tagLower = (modeTag == "B") ? "igpu" : "dgpu";
     recorder.WriteCsv(outDir + "/" + tagLower + "_perf.csv");
-    recorder.WriteJson(outDir + "/" + tagLower + "_perf.json", modeTag,
+    const std::string jsonPath = outDir + "/" + tagLower + "_perf.json";
+    recorder.WriteJson(jsonPath, modeTag,
         WideToUtf8(upscaleInfo.description), upscaler.SupportsNativeFp16() && !cfg.forceFp32);
 
+    // Append DXGI hardware SyncQPCTime summary if available
+    double hwAvg = 0.0, hwP99 = 0.0, hwMax = 0.0;
+    uint32_t hwOver20 = 0;
+    if (!hwPresentIntervals.empty()) {
+        double hwSum = 0.0;
+        for (double v : hwPresentIntervals) {
+            hwSum += v;
+            if (v > hwMax) hwMax = v;
+            if (v > 20.0) ++hwOver20;
+        }
+        hwAvg = hwSum / static_cast<double>(hwPresentIntervals.size());
+        std::sort(hwPresentIntervals.begin(), hwPresentIntervals.end());
+        const size_t pIdx = static_cast<size_t>(std::min<size_t>(hwPresentIntervals.size() - 1,
+            static_cast<size_t>(0.99 * static_cast<double>(hwPresentIntervals.size() - 1))));
+        hwP99 = hwPresentIntervals[pIdx];
+
+        // Inject hardware sync fields cleanly before final closing brace
+        FILE* jf = nullptr;
+        if (fopen_s(&jf, jsonPath.c_str(), "r") == 0 && jf) {
+            std::string body;
+            char buf[512];
+            while (std::fgets(buf, sizeof(buf), jf)) body += buf;
+            std::fclose(jf);
+            size_t closePos = body.rfind('}');
+            if (closePos != std::string::npos) {
+                size_t lastNl = body.rfind('\n', closePos > 0 ? closePos - 1 : 0);
+                if (lastNl != std::string::npos) {
+                    char extra[512]{};
+                    std::snprintf(extra, sizeof(extra),
+                        ",\n  \"hw_present_samples\": %zu,\n"
+                        "  \"hw_present_avg_ms\": %.4f,\n"
+                        "  \"hw_present_p99_ms\": %.4f,\n"
+                        "  \"hw_present_max_ms\": %.4f,\n"
+                        "  \"hw_present_over_20ms\": %u\n}\n",
+                        hwPresentIntervals.size(), hwAvg, hwP99, hwMax, hwOver20);
+                    body.replace(lastNl, body.size() - lastNl, extra);
+                    if (fopen_s(&jf, jsonPath.c_str(), "w") == 0 && jf) {
+                        std::fwrite(body.data(), 1, body.size(), jf);
+                        std::fclose(jf);
+                    }
+                }
+            }
+        }
+    }
+
     const PerfSummary sum = recorder.ComputeSummary();
-    std::printf("  [Mode %s] FPS=%.2f | avg=%.2f ms | p99=%.2f ms | max=%.2f ms | >20ms=%u | GPU=%.3f ms | copy=%.3f ms | mem=%.1f MB\n",
+    std::printf("  [Mode %s] FPS=%.2f | avg=%.2f ms | p99=%.2f ms | max=%.2f ms | >20ms=%u | hwP99=%.2f ms (hw>20=%u) | GPU=%.3f ms | copy=%.3f ms | mem=%.1f MB\n",
         modeTag.c_str(), sum.avgFps, sum.avgFrameTimeMs, sum.p99FrameTimeMs, sum.maxFrameTimeMs,
-        sum.framesOver20Ms, sum.avgGpuUpscaleMs, sum.avgCrossGpuCopyMs, sum.peakTotalGpuMemMB);
+        sum.framesOver20Ms, hwP99, hwOver20, sum.avgGpuUpscaleMs, sum.avgCrossGpuCopyMs, sum.peakTotalGpuMemMB);
 
     // Pass 2: Deterministic frame-aligned PNG dumps for accuracy & critic (exact same pipeline, zero impact on Pass 1 timing)
     const std::string imgDir = outDir + "/" + tagLower;
@@ -549,6 +618,7 @@ int main(int argc, char** argv) {
             evalFrames, heroFrames, clipFrames, true)) return 3;
     }
     if (mode == "all" || mode == "dgpu") {
+        if (mode == "all") Sleep(5000);
         if (!RunLive60HzUpscaleMode("C", false, dgpu.Get(), dgpu.Get(), dInfo, outDir, totalFrames, sharpness,
             evalFrames, heroFrames, clipFrames, false)) return 4;
     }

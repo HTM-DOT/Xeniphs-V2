@@ -47,6 +47,7 @@ public:
     const AdapterInfo& GetAdapterInfo() const { return adapterInfo_; }
     bool SupportsNativeFp16() const { return supportsFp16_; }
     HANDLE WaitableSwapChainObject() const { return frameLatencyWaitable_; }
+    bool QueryLastPresentSyncQpc(int64_t& outSyncQpc, uint32_t& outRefreshCount) const;
     uint32_t OutputWidth() const { return outWidth_; }
     uint32_t OutputHeight() const { return outHeight_; }
 

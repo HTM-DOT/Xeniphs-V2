@@ -557,7 +557,7 @@ bool D3D12Upscaler::CreateSwapChainAndDComp(HWND overlayHwnd) {
     }
     if (!HrOk(sc1.As(&swapChain_), "SwapChain3")) return false;
 
-    swapChain_->SetMaximumFrameLatency(1);
+    swapChain_->SetMaximumFrameLatency(adapterInfo_.isDiscrete ? 2 : 1);
     frameLatencyWaitable_ = swapChain_->GetFrameLatencyWaitableObject();
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtvStart = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
@@ -575,6 +575,19 @@ bool D3D12Upscaler::CreateSwapChainAndDComp(HWND overlayHwnd) {
     if (!HrOk(dcompTarget_->SetRoot(dcompVisual_.Get()), "DCompSetRoot")) return false;
     if (!HrOk(dcompDevice_->Commit(), "DCompCommit")) return false;
 
+    return true;
+}
+
+bool D3D12Upscaler::QueryLastPresentSyncQpc(int64_t& outSyncQpc, uint32_t& outRefreshCount) const {
+    outSyncQpc = 0;
+    outRefreshCount = 0;
+    if (!swapChain_) return false;
+    DXGI_FRAME_STATISTICS stats{};
+    if (FAILED(swapChain_->GetFrameStatistics(&stats)) || stats.SyncRefreshCount == 0) {
+        return false;
+    }
+    outSyncQpc = stats.SyncQPCTime.QuadPart;
+    outRefreshCount = stats.SyncRefreshCount;
     return true;
 }
 

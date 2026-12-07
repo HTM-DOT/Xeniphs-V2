@@ -17,8 +17,14 @@ namespace {
 struct MmcssGuard {
     HANDLE taskHandle = nullptr;
     bool timerRaised = false;
+    DWORD prevProcClass = 0;
+    int prevThreadPrio = 0;
 
     MmcssGuard() {
+        prevProcClass = GetPriorityClass(GetCurrentProcess());
+        SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+        prevThreadPrio = GetThreadPriority(GetCurrentThread());
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         DWORD taskIdx = 0;
         taskHandle = AvSetMmThreadCharacteristicsW(L"Games", &taskIdx);
         timerRaised = (timeBeginPeriod(1) == TIMERR_NOERROR);
@@ -26,6 +32,8 @@ struct MmcssGuard {
     ~MmcssGuard() {
         if (timerRaised) timeEndPeriod(1);
         if (taskHandle) AvRevertMmThreadCharacteristics(taskHandle);
+        if (prevThreadPrio != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), prevThreadPrio);
+        if (prevProcClass != 0) SetPriorityClass(GetCurrentProcess(), prevProcClass);
     }
 };
 
