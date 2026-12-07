@@ -1,0 +1,10 @@
+build/
+bench_out/
+bench_out_smoke/
+*.pdb
+*.ilk
+*.obj
+*.exe
+*.cso
+*.user
+.vs/
