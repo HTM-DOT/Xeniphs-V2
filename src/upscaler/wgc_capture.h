@@ -41,7 +41,8 @@ public:
 
     void Shutdown();
 
-    void SetCursorCaptureEnabled(bool enabled);
+    void SetCursorCaptureEnabled(bool allowOsCursorBake);
+    bool IsCursorCaptureEnabled() const { return cursorEnabled_; }
 
     // Drains pending WGC frames, copies latest client area into shared ring slot.
     bool AcquireLatestFrame(

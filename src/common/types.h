@@ -24,9 +24,21 @@ enum class GpuPreferenceMode : uint32_t {
     ExplicitLuid = 3,
 };
 
+enum class UpscalePreset : uint32_t {
+    FastEasu = 0,
+    GameDetailCnn = 1,
+};
+
+enum class AntiAliasingMode : uint32_t {
+    Off = 0,
+    Smaa1x = 1,
+};
+
 struct UpscalerConfig {
     GpuPreferenceMode gpuMode = GpuPreferenceMode::Auto;
     LUID explicitLuid{0, 0};
+    UpscalePreset preset = UpscalePreset::GameDetailCnn;
+    AntiAliasingMode aaMode = AntiAliasingMode::Smaa1x;
     float sharpness = 0.35f;        // [0.0, 1.0]
     bool aspectRatioLock = true;
     bool cursorScalingClip = true;
@@ -34,6 +46,25 @@ struct UpscalerConfig {
     bool forceFp32 = false;
     uint32_t scaleDelaySeconds = 0; // 0, 3, 5
 };
+
+// Never bake the OS cursor into the WGC frame when the live OS cursor is visible on top of the
+// click-through overlay or when the target game draws its own software cursor in-frame (e.g., Roblox).
+inline bool ShouldEnableWgcCursorCapture(
+    bool osCursorVisible,
+    bool targetUsesSoftwareCursor,
+    bool allowOsCursorBake)
+{
+    if (!allowOsCursorBake || osCursorVisible || targetUsesSoftwareCursor) {
+        return false;
+    }
+    return true;
+}
+
+inline bool QueryOsCursorShowing() {
+    CURSORINFO ci{};
+    ci.cbSize = sizeof(ci);
+    return GetCursorInfo(&ci) && ((ci.flags & CURSOR_SHOWING) != 0);
+}
 
 struct AdapterInfo {
     std::wstring description;

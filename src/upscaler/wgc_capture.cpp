@@ -84,7 +84,8 @@ bool WgcCapture::Init(
     }
 
     targetHwnd_ = targetHwnd;
-    cursorEnabled_ = captureCursor;
+    // Enforce cursor duplication guard: never bake OS cursor when live cursor is visible or game renders software cursor.
+    cursorEnabled_ = ShouldEnableWgcCursorCapture(QueryOsCursorShowing(), true, captureCursor);
     targetClosed_.store(false, std::memory_order_release);
 
     if (!InitD3D11AndFence(adapter, d3d12Device)) {
@@ -188,13 +189,14 @@ void WgcCapture::Shutdown() {
     hasValidFrame_ = false;
 }
 
-void WgcCapture::SetCursorCaptureEnabled(bool enabled) {
-    cursorEnabled_ = enabled;
+void WgcCapture::SetCursorCaptureEnabled(bool allowOsCursorBake) {
+    const bool effective = ShouldEnableWgcCursorCapture(QueryOsCursorShowing(), true, allowOsCursorBake);
+    cursorEnabled_ = effective;
     if (session_) {
         try {
             if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
                     L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled")) {
-                session_.IsCursorCaptureEnabled(enabled);
+                session_.IsCursorCaptureEnabled(effective);
             }
         } catch (...) {}
     }

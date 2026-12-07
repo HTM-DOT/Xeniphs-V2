@@ -406,6 +406,66 @@ void TestWgcAndOverlay(bool requireWgc) {
     DestroyWindow(target);
 }
 
+void TestCursorGuardAndClip() {
+    // 1. Cursor duplication guard: must NEVER bake OS cursor when visible, software cursor active, or bake disallowed
+    CHECK(!ShouldEnableWgcCursorCapture(true,  false, true));
+    CHECK(!ShouldEnableWgcCursorCapture(false, true,  true));
+    CHECK(!ShouldEnableWgcCursorCapture(true,  true,  true));
+    CHECK(!ShouldEnableWgcCursorCapture(false, false, false));
+    CHECK(ShouldEnableWgcCursorCapture(false,  false, true));
+
+    // 2. WgcCapture must clamp IsCursorCaptureEnabled to false even if caller passes true
+    {
+        ComPtr<IDXGIAdapter1> adapter;
+        AdapterInfo info{};
+        CHECK(SUCCEEDED(SelectAdapter(GpuPreferenceMode::Auto, nullptr, adapter, info)));
+        D3D12Upscaler up;
+        CHECK(up.Init(adapter.Get(), info, 1920, 1080, nullptr, false));
+
+        WgcCapture cap;
+        CHECK(cap.InitSharedRingOnly(adapter.Get(), up.Device(), 1280, 720));
+        cap.SetCursorCaptureEnabled(true);
+        CHECK(!cap.IsCursorCaptureEnabled());
+        cap.SetCursorCaptureEnabled(false);
+        CHECK(!cap.IsCursorCaptureEnabled());
+        cap.Shutdown();
+    }
+
+    // 3. OverlayWindow cursor clip RAII & focus-loss release
+    {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = &DummyTestWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"XeniphsCursorClipTestClass";
+        RegisterClassExW(&wc);
+
+        HWND dummy = CreateWindowExW(0, L"XeniphsCursorClipTestClass", L"ClipTest",
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 640, 480,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        CHECK(dummy != nullptr);
+
+        OverlayWindow ov;
+        CHECK(ov.Create(dummy));
+        ov.UpdateCursorClip(false, dummy);
+        CHECK(!ov.IsCursorClipped());
+
+        // Focus loss / non-foreground dummy releases clip cleanly
+        ov.UpdateCursorClip(true, nullptr);
+        CHECK(!ov.IsCursorClipped());
+
+        // Even if foreground check succeeds on active desktop, Destroy() releases ClipCursor cleanly
+        ov.Destroy();
+        CHECK(!ov.IsCursorClipped());
+
+        RECT clipAfter{};
+        CHECK(GetClipCursor(&clipAfter));
+        CHECK((clipAfter.right - clipAfter.left) >= 1920 && (clipAfter.bottom - clipAfter.top) >= 1080);
+        DestroyWindow(dummy);
+    }
+    std::printf("  [CursorGuard] IsCursorCaptureEnabled gating & RAII ClipCursor verified\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -427,6 +487,7 @@ int main(int argc, char** argv) {
     if (FilterMatches(filter, "metrics")) TestMetricsRecorder();
     if (FilterMatches(filter, "upscaler")) TestUpscalerBothGpus();
     if (FilterMatches(filter, "wgc")) TestWgcAndOverlay(requireWgc);
+    if (FilterMatches(filter, "cursor")) TestCursorGuardAndClip();
 
     std::printf("Unit test assertions: %d passed, %d failed\n", gPass, gFail);
     return (gFail == 0) ? 0 : 1;

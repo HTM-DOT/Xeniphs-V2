@@ -25,6 +25,7 @@ public:
 
     // Confines cursor to target client area when enabled and target is foreground; releases otherwise.
     void UpdateCursorClip(bool enableClip, HWND targetHwnd);
+    bool IsCursorClipped() const { return cursorClipped_; }
     static void ReleaseCursorClip();
 
     // Message pump helper if overlay is owned by worker thread

@@ -120,7 +120,7 @@ void UpscaleSession::WorkerMain(HWND targetHwnd, UpscalerConfig initialCfg, HWND
     }
 
     WgcCapture wgc;
-    if (!wgc.Init(adapter.Get(), upscaler.Device(), targetHwnd, initialCfg.cursorScalingClip)) {
+    if (!wgc.Init(adapter.Get(), upscaler.Device(), targetHwnd, false)) {
         setErrorAndNotify("Failed to start Windows Graphics Capture on target window");
         return;
     }
@@ -152,7 +152,6 @@ void UpscaleSession::WorkerMain(HWND targetHwnd, UpscalerConfig initialCfg, HWND
     uint32_t lastW = 0, lastH = 0;
     uint64_t lastFence = 0;
     bool hasValidFrame = false;
-    bool prevCursorCap = initialCfg.cursorScalingClip;
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
         if (!IsWindow(targetHwnd) || wgc.IsTargetClosed()) {
@@ -167,9 +166,10 @@ void UpscaleSession::WorkerMain(HWND targetHwnd, UpscalerConfig initialCfg, HWND
             cfg = liveCfg_;
         }
 
-        if (cfg.cursorScalingClip != prevCursorCap) {
-            wgc.SetCursorCaptureEnabled(cfg.cursorScalingClip);
-            prevCursorCap = cfg.cursorScalingClip;
+        const bool osCursorVisible = QueryOsCursorShowing();
+        const bool wgcCursor = ShouldEnableWgcCursorCapture(osCursorVisible, true, false);
+        if (wgc.IsCursorCaptureEnabled() != wgcCursor) {
+            wgc.SetCursorCaptureEnabled(wgcCursor);
         }
         overlay.UpdateCursorClip(cfg.cursorScalingClip, targetHwnd);
 

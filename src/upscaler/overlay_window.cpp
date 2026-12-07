@@ -86,6 +86,8 @@ void OverlayWindow::UpdateCursorClip(bool enableClip, HWND targetHwnd) {
         return;
     }
 
+    // Even when OS cursor is hidden (custom in-game pointer like Roblox), confine pointer to target client
+    // bounds while foreground so clicks never leak outside the scaled viewport, without drawing a second cursor.
     RECT client{};
     if (!GetClientRect(targetHwnd, &client)) return;
     POINT tl{client.left, client.top};
