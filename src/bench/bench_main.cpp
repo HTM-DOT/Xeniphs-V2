@@ -352,18 +352,20 @@ bool RunLive60HzUpscaleMode(
         ProcessCpuMonitor cpuMon;
 
         // Align prevTick cleanly on a VBlank wakeup after 2 flush frames
+        LARGE_INTEGER prevTick{};
+        int64_t lastSyncQpc = 0;
+        uint32_t lastSyncRef = 0;
         for (int a = 0; a < 2; ++a) {
             overlay.PumpMessages();
             if (useExplicitVBlank) dxgiOutput->WaitForVBlank();
             else WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
+            if (a == 1) {
+                QueryPerformanceCounter(&prevTick);
+                upscaler.QueryLastPresentSyncQpc(lastSyncQpc, lastSyncRef);
+            }
             double g = 0, smaa = 0, c = 0, lm = 0, sm = 0;
             if (!stepPipeline(0, true, false, g, smaa, c, lm, sm)) return false;
         }
-        LARGE_INTEGER prevTick{};
-        QueryPerformanceCounter(&prevTick);
-        int64_t lastSyncQpc = 0;
-        uint32_t lastSyncRef = 0;
-        upscaler.QueryLastPresentSyncQpc(lastSyncQpc, lastSyncRef);
 
         double sumSmaaMs = 0.0;
         uint32_t smaaCount = 0;
@@ -376,9 +378,6 @@ bool RunLive60HzUpscaleMode(
             } else {
                 WaitForSingleObject(upscaler.WaitableSwapChainObject(), 100);
             }
-
-            double gpuMs = 0.0, smaaMs = 0.0, copyMs = 0.0, localMB = 0.0, sharedMB = 0.0;
-            if (!stepPipeline(f, true, false, gpuMs, smaaMs, copyMs, localMB, sharedMB)) return false;
 
             LARGE_INTEGER now{};
             QueryPerformanceCounter(&now);
@@ -394,6 +393,9 @@ bool RunLive60HzUpscaleMode(
                 lastSyncQpc = sq;
                 lastSyncRef = sr;
             }
+
+            double gpuMs = 0.0, smaaMs = 0.0, copyMs = 0.0, localMB = 0.0, sharedMB = 0.0;
+            if (!stepPipeline(f, true, false, gpuMs, smaaMs, copyMs, localMB, sharedMB)) return false;
 
             if (smaaMs > 0.0) {
                 sumSmaaMs += smaaMs;
