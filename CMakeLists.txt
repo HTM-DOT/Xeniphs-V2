@@ -123,6 +123,7 @@ set(COMMON_WIN_LIBS
     avrt
     winmm
     comctl32
+    comdlg32
     windowscodecs
     windowsapp
 )
@@ -130,6 +131,7 @@ set(COMMON_WIN_LIBS
 add_library(xeniphs_core STATIC
     src/common/gpu_selector.cpp
     src/common/metrics.cpp
+    src/common/preset_io.cpp
     src/upscaler/d3d12_upscaler.cpp
     src/upscaler/wgc_capture.cpp
     src/upscaler/overlay_window.cpp
@@ -147,6 +149,7 @@ target_link_libraries(xeniphs_core PUBLIC ${COMMON_WIN_LIBS})
 
 add_executable(xeniphs WIN32
     src/app/main.cpp
+    src/app/live_tuner_window.cpp
     src/common/app_manifest.xml
 )
 target_compile_options(xeniphs PRIVATE /W4 /permissive- /EHsc /utf-8 $<$<CONFIG:Release>:/O2>)

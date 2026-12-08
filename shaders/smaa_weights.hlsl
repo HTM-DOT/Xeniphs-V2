@@ -18,6 +18,8 @@ cbuffer SmaaConstants : register(b0)
     float  gCornerRounding;
     uint   gMaxSearchSteps; // 32 Ultra-Safe, 16 Fast
     uint   gFlagsAndDiag;   // low 16 bits: maxDiagSteps (16 / 8), bit 16: uiProtectionMask
+    float  gAaGuard;
+    float  gUiProtect;
 };
 
 Texture2D<float2>   gEdgesTex   : register(t0);
@@ -93,68 +95,24 @@ F2 LookupAreaDiag(uint e1, uint e2, uint d1, uint d2)
     return F2(gAreaTex.Load(int3(int(x), int(y), 0)));
 }
 
-void DetectHorizontalCornerPattern(int2 p, int2 maxC, int xL, int xR, uint dL, uint dR, inout F2 weights)
+void DetectHorizontalCornerPattern(
+    int2 p, int2 maxC, int xL, int xR,
+    inout float e1Top, inout float e1Bot, inout float e2Top, inout float e2Bot)
 {
-    if (dL <= 1u)
-    {
-        float eTop = LoadEdge(int2(xL, p.y - 1), maxC).x;
-        float eBot = LoadEdge(int2(xL, p.y), maxC).x;
-        float cTop = LoadEdge(int2(xL, p.y - 2), maxC).x;
-        float cBot = LoadEdge(int2(xL, p.y + 1), maxC).x;
-        bool cornerTop = (eTop >= 0.5f && cTop >= 0.5f);
-        bool cornerBot = (eBot >= 0.5f && cBot >= 0.5f);
-        if (cornerTop || cornerBot)
-        {
-            F1 factor = (dL == 0u) ? F1(gCornerRounding) : F1(0.5f + 0.5f * gCornerRounding);
-            weights *= factor;
-        }
-    }
-    if (dR <= 1u)
-    {
-        float eTop = LoadEdge(int2(xR, p.y - 1), maxC).x;
-        float eBot = LoadEdge(int2(xR, p.y), maxC).x;
-        float cTop = LoadEdge(int2(xR, p.y - 2), maxC).x;
-        float cBot = LoadEdge(int2(xR, p.y + 1), maxC).x;
-        bool cornerTop = (eTop >= 0.5f && cTop >= 0.5f);
-        bool cornerBot = (eBot >= 0.5f && cBot >= 0.5f);
-        if (cornerTop || cornerBot)
-        {
-            F1 factor = (dR == 0u) ? F1(gCornerRounding) : F1(0.5f + 0.5f * gCornerRounding);
-            weights *= factor;
-        }
-    }
+    if (e1Top >= 0.5f && LoadEdge(int2(xL, p.y - 2), maxC).x >= 0.5f) e1Top = 0.0f;
+    if (e1Bot >= 0.5f && LoadEdge(int2(xL, p.y + 1), maxC).x >= 0.5f) e1Bot = 0.0f;
+    if (e2Top >= 0.5f && LoadEdge(int2(xR, p.y - 2), maxC).x >= 0.5f) e2Top = 0.0f;
+    if (e2Bot >= 0.5f && LoadEdge(int2(xR, p.y + 1), maxC).x >= 0.5f) e2Bot = 0.0f;
 }
 
-void DetectVerticalCornerPattern(int2 p, int2 maxC, int yU, int yD, uint dU, uint dD, inout F2 weights)
+void DetectVerticalCornerPattern(
+    int2 p, int2 maxC, int yU, int yD,
+    inout float e1Left, inout float e1Right, inout float e2Left, inout float e2Right)
 {
-    if (dU <= 1u)
-    {
-        float eLeft  = LoadEdge(int2(p.x - 1, yU), maxC).y;
-        float eRight = LoadEdge(int2(p.x,     yU), maxC).y;
-        float cL = LoadEdge(int2(p.x - 2, yU), maxC).y;
-        float cR = LoadEdge(int2(p.x + 1, yU), maxC).y;
-        bool cornerL = (eLeft  >= 0.5f && cL >= 0.5f);
-        bool cornerR = (eRight >= 0.5f && cR >= 0.5f);
-        if (cornerL || cornerR)
-        {
-            F1 factor = (dU == 0u) ? F1(gCornerRounding) : F1(0.5f + 0.5f * gCornerRounding);
-            weights *= factor;
-        }
-    }
-    if (dD <= 1u)
-    {
-        float eLeft  = LoadEdge(int2(p.x - 1, yD), maxC).y;
-        float eRight = LoadEdge(int2(p.x,     yD), maxC).y;
-        float cL = LoadEdge(int2(p.x - 2, yD), maxC).y;
-        float cR = LoadEdge(int2(p.x + 1, yD), maxC).y;
-        bool cornerL = (eLeft  >= 0.5f && cL >= 0.5f);
-        bool cornerR = (eRight >= 0.5f && cR >= 0.5f);
-        if (cornerL || cornerR)
-        {
-            F1 factor = (dD == 0u) ? F1(gCornerRounding) : F1(0.5f + 0.5f * gCornerRounding);
-            weights *= factor;
-        }
-    }
+    if (e1Left  >= 0.5f && LoadEdge(int2(p.x - 2, yU), maxC).y >= 0.5f) e1Left  = 0.0f;
+    if (e1Right >= 0.5f && LoadEdge(int2(p.x + 1, yU), maxC).y >= 0.5f) e1Right = 0.0f;
+    if (e2Left  >= 0.5f && LoadEdge(int2(p.x - 2, yD), maxC).y >= 0.5f) e2Left  = 0.0f;
+    if (e2Right >= 0.5f && LoadEdge(int2(p.x + 1, yD), maxC).y >= 0.5f) e2Right = 0.0f;
 }
 
 F2 CalculateDiagWeights(int2 p, float2 e, int2 maxC, int maxDiag)
@@ -270,16 +228,13 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
             float e2Top = LoadEdge(int2(xR, p.y - 1), maxC).x;
             float e2Bot = LoadEdge(int2(xR, p.y), maxC).x;
 
+            // Symmetrically suppress 90-degree corners (crossing edge >= 2px) for all distances d >= 0
+            DetectHorizontalCornerPattern(p, maxC, xL, xR, e1Top, e1Bot, e2Top, e2Bot);
+
             uint p1 = (e1Top >= 0.5f ? 1u : 0u) | (e1Bot >= 0.5f ? 2u : 0u);
             uint p2 = (e2Top >= 0.5f ? 1u : 0u) | (e2Bot >= 0.5f ? 2u : 0u);
             bool isDiagStep = ((dL + dR) >= 2u) && (p1 < 3u) && (p2 < 3u) && (p1 != p2);
-            F2 area = isDiagStep ? LookupAreaOrtho(p1, p2, dL, dR) : F2(0.0, 0.0);
-
-            if ((area.x + area.y) > F1(0.0))
-            {
-                DetectHorizontalCornerPattern(p, maxC, xL, xR, dL, dR, area);
-            }
-            weights.rg = area;
+            weights.rg = isDiagStep ? LookupAreaOrtho(p1, p2, dL, dR) : F2(0.0, 0.0);
         }
     }
 
@@ -296,16 +251,12 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
         float e2Left  = LoadEdge(int2(p.x - 1, yD), maxC).y;
         float e2Right = LoadEdge(int2(p.x,     yD), maxC).y;
 
+        DetectVerticalCornerPattern(p, maxC, yU, yD, e1Left, e1Right, e2Left, e2Right);
+
         uint p1 = (e1Left >= 0.5f ? 1u : 0u) | (e1Right >= 0.5f ? 2u : 0u);
         uint p2 = (e2Left >= 0.5f ? 1u : 0u) | (e2Right >= 0.5f ? 2u : 0u);
         bool isDiagStep = ((dU + dD) >= 2u) && (p1 < 3u) && (p2 < 3u) && (p1 != p2);
-        F2 area = isDiagStep ? LookupAreaOrtho(p1, p2, dU, dD) : F2(0.0, 0.0);
-
-        if ((area.x + area.y) > F1(0.0))
-        {
-            DetectVerticalCornerPattern(p, maxC, yU, yD, dU, dD, area);
-        }
-        weights.ba = area;
+        weights.ba = isDiagStep ? LookupAreaOrtho(p1, p2, dU, dD) : F2(0.0, 0.0);
     }
 
     gWeightsTex[dtid.xy] = float4(weights);

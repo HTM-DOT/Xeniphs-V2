@@ -19,10 +19,18 @@ cbuffer RcasConstants : register(b0)
     int2  gDstSize;
     uint2 gSrcSize;
     float gSharpness;
-    float gPad;
+    float gMaxLobe;
+    float gHighContrastGuard;
+    float gNoiseSuppression;
+    uint  gCompareMode;     // 0 = Off, 1 = Split Bilinear, 2 = Split Nearest, 3 = Full Bypass Bilinear
+    float gSplitPos;        // [0.05, 0.95]
+    uint2 gRawSrcSize;
+    float2 gPad;
 };
 
-Texture2D<float4> gInputTex : register(t0);
+Texture2D<float4> gInputTex    : register(t0);
+Texture2D<float4> gRawInputTex : register(t1);
+SamplerState      gLinearClamp : register(s0);
 
 struct VSOut
 {
@@ -56,6 +64,32 @@ float4 PSMain(VSOut input) : SV_Target
     if (localPos.x < 0 || localPos.y < 0 || localPos.x >= gDstSize.x || localPos.y >= gDstSize.y)
     {
         return float4(0.0f, 0.0f, 0.0f, 1.0f);
+    }
+
+    // Live Bypass / A-B Split-Screen comparison
+    [branch]
+    if (gCompareMode != 0u)
+    {
+        float2 uv = (float2(localPos) + 0.5f) / max(float2(gDstSize), float2(1.0f, 1.0f));
+        int splitX = int(round(saturate(gSplitPos) * float(gDstSize.x)));
+        if (gCompareMode == 1u || gCompareMode == 2u)
+        {
+            if (abs(localPos.x - splitX) <= 1)
+            {
+                return float4(0.20f, 0.95f, 1.0f, 1.0f);
+            }
+        }
+        bool showRaw = (gCompareMode == 3u) || (localPos.x < splitX);
+        if (showRaw)
+        {
+            if (gCompareMode == 2u)
+            {
+                int2 rawMax = int2(gRawSrcSize) - 1;
+                int2 rawPos = clamp(int2(floor(uv * float2(gRawSrcSize))), int2(0, 0), rawMax);
+                return float4(gRawInputTex.Load(int3(rawPos, 0)).rgb, 1.0f);
+            }
+            return float4(gRawInputTex.SampleLevel(gLinearClamp, uv, 0).rgb, 1.0f);
+        }
     }
 
     int2 maxCoord = int2(gSrcSize) - 1;
@@ -111,12 +145,12 @@ float4 PSMain(VSOut input) : SV_Target
     // preserves full micro-contrast on medium-contrast foliage/textures while dampening halos on binary text/edges
     F1 nz = F1(0.25) * (bL + dL + fL + hL) - eL;
     nz = saturate(abs(nz) / max(maxL - minL, F1(1e-3)));
-    nz = F1(1.0) - F1(0.5) * nz;
+    nz = F1(1.0) - F1(saturate(gNoiseSuppression)) * nz;
 
     F1 contrast3x3 = (max3L - min3L) * F1(0.5); // normalized luma range in [0, 1]
-    F1 highContrastGuard = F1(1.0) - F1(0.55) * saturate((contrast3x3 - F1(0.50)) * F1(2.5));
+    F1 highContrastGuard = F1(1.0) - F1(saturate(gHighContrastGuard)) * saturate((contrast3x3 - F1(0.50)) * F1(2.5));
 
-    F1 maxSharp = F1(0.1875) * F1(saturate(gSharpness)) * highContrastGuard;
+    F1 maxSharp = F1(clamp(gMaxLobe, 0.01f, 0.25f)) * F1(saturate(gSharpness)) * highContrastGuard;
     F1 w = -min(lobeLimit, maxSharp) * nz;
 
     F3 sharp = (w * (b + d + f + h) + e) / max(F1(1.0) + F1(4.0) * w, F1(0.1));

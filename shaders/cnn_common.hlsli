@@ -18,6 +18,10 @@ cbuffer CnnParamsCB : register(b0)
     uint2  gDstSize;
     float2 gInvSrcSize;
     float2 gSrcOverDst;
+    float  gResidualStrength;
+    float  gEasuBlendScale;
+    float  gTextGuardStrength;
+    float  gAntiRinging;
 };
 
 cbuffer CnnWeightsCB : register(b1)

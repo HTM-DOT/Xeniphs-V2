@@ -18,6 +18,8 @@ cbuffer SmaaConstants : register(b0)
     float  gCornerRounding;
     uint   gMaxSearchSteps;
     uint   gFlagsAndDiag;
+    float  gAaGuard;
+    float  gUiProtect;
 };
 
 Texture2D<float4>   gInputTex : register(t0);
@@ -88,13 +90,20 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     F1 pNextY = dot(vCurY, vNextY) * invNY;
     F1 pPrevY = dot(vCurY, vPrevY) * invNY;
 
-    bool aaX = (pNextX > F1(0.10)) || (pPrevX > F1(0.10));
-    bool aaY = (pNextY > F1(0.10)) || (pPrevY > F1(0.10));
-    bool spikeX = (delta.x < F1(0.46)) && ((pNextX < F1(-0.30)) || (pPrevX < F1(-0.30)));
-    bool spikeY = (delta.y < F1(0.46)) && ((pNextY < F1(-0.30)) || (pPrevY < F1(-0.30)));
+    if (gAaGuard > 0.001f)
+    {
+        F1 invGuard = F1(rcp(max(gAaGuard, 0.05f)));
+        F1 aaLimX = ((delta.x >= F1(0.60)) ? F1(0.22) : F1(0.10)) * invGuard;
+        F1 aaLimY = ((delta.y >= F1(0.60)) ? F1(0.22) : F1(0.10)) * invGuard;
+        F1 spikeLim = F1(-0.30) * invGuard;
+        bool aaX = (pNextX > aaLimX) || (pPrevX > aaLimX);
+        bool aaY = (pNextY > aaLimY) || (pPrevY > aaLimY);
+        bool spikeX = (delta.x < F1(0.55)) && ((pNextX < spikeLim) || (pPrevX < spikeLim));
+        bool spikeY = (delta.y < F1(0.55)) && ((pNextY < spikeLim) || (pPrevY < spikeLim));
 
-    if (aaX || spikeX) edges.x = F1(0.0);
-    if (aaY || spikeY) edges.y = F1(0.0);
+        if (aaX || spikeX) edges.x = F1(0.0);
+        if (aaY || spikeY) edges.y = F1(0.0);
+    }
 
     gEdgesTex[dtid.xy] = float2(edges);
 }

@@ -238,7 +238,10 @@ void UpscaleSession::WorkerMain(HWND targetHwnd, UpscalerConfig initialCfg, HWND
 
             const char* aaTag = (cfg.aaMode == AntiAliasingMode::SmaaUltraSafe) ? "+SMAA"
                               : ((cfg.aaMode == AntiAliasingMode::SmaaFast) ? "+SMAA-F" : "");
-            std::string modeTag = std::string(cfg.preset == UpscalePreset::GameDetailCnn ? "CNN" : "EASU") + aaTag;
+            const char* cmpTag = cfg.tuning.bypassUpscaler ? " [BYPASS]"
+                               : (cfg.tuning.splitMode == SplitCompareMode::Bilinear ? " [SPLIT-BI]"
+                               : (cfg.tuning.splitMode == SplitCompareMode::Nearest  ? " [SPLIT-NN]" : ""));
+            std::string modeTag = std::string(cfg.preset == UpscalePreset::GameDetailCnn ? "CNN" : "EASU") + aaTag + cmpTag;
 
             std::snprintf(hudBuf, sizeof(hudBuf), "%s %s %s | %5.1f FPS | GPU %.2fms | p99 %.2fms",
                 shortAdapter.c_str(),

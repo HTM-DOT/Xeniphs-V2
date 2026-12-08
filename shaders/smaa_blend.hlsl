@@ -20,6 +20,8 @@ cbuffer SmaaConstants : register(b0)
     float  gCornerRounding;
     uint   gMaxSearchSteps;
     uint   gFlagsAndDiag;
+    float  gAaGuard;
+    float  gUiProtect;
 };
 
 Texture2D<float4>   gInputTex   : register(t0);
@@ -60,7 +62,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     }
 
     // UI / Text / Micro-Texture Protection Mask: 9-load 3x3 edge density, parallel pairs & checkerboard
-    if ((gFlagsAndDiag & 0x10000u) != 0u)
+    if (((gFlagsAndDiag & 0x10000u) != 0u) && (gUiProtect > 0.001f))
     {
         float2 e00 = LoadEdgeSafe(p + int2(-1, -1), maxC);
         float2 e10 = LoadEdgeSafe(p + int2( 0, -1), maxC);
@@ -88,16 +90,19 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
         float3 CR = LoadRgbSafe(p + int2( 1, 0), maxC);
         float3 CT = LoadRgbSafe(p + int2( 0,-1), maxC);
         float3 CB = LoadRgbSafe(p + int2( 0, 1), maxC);
-        bool altX = dot(C - CL, CR - C) < -0.015f;
-        bool altY = dot(C - CT, CB - C) < -0.015f;
+        float revX = dot(C - CL, CR - C);
+        float revY = dot(C - CT, CB - C);
+        bool altX = revX < -0.015f;
+        bool altY = revY < -0.015f;
+        bool strongRev = (min(revX, revY) < -0.25f);
 
         float minAxis3       = min(sumEx3, sumEy3);
         float total3         = sumEx3 + sumEy3;
         float clusterMask    = saturate((minAxis3 - 1.5f) * 0.85f) * saturate((total3 - 6.0f) * 0.65f);
         float pairMask       = saturate((pair3 - 1.0f) * 0.65f);
-        float thinStrokeMask = ((altX || altY) && (pair3 >= 1.0f || total3 >= 5.0f)) ? 1.0f : 0.0f;
+        float thinStrokeMask = (strongRev || ((altX || altY) && (pair3 >= 1.0f || total3 >= 5.0f))) ? 1.0f : 0.0f;
         float checkerMask    = (altX && altY) ? 0.95f : 0.0f;
-        float protect        = saturate(max(max(clusterMask, pairMask), max(thinStrokeMask, checkerMask)));
+        float protect        = saturate(max(max(clusterMask, pairMask), max(thinStrokeMask, checkerMask))) * saturate(gUiProtect);
         a *= F1(1.0f - protect);
 
         if (dot(a, F4(1.0, 1.0, 1.0, 1.0)) < F1(1e-4))

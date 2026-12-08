@@ -8,3 +8,7 @@ bench_out_smoke/
 *.cso
 *.user
 .vs/
+build.zip
+__pycache__/
+*.pyc
+

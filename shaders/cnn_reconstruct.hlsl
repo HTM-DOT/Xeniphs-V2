@@ -206,7 +206,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
 
     float3 min4 = min(min(f, g), min(j, k));
     float3 max4 = max(max(f, g), max(j, k));
-    float3 baseRgb = clamp(lanczosBase, min4, max4);
+    float3 baseRgb = lerp(lanczosBase, clamp(lanczosBase, min4, max4), saturate(gAntiRinging));
 
     // C^0-continuous 8 -> 3 CNN residual (strictly bounded within [min4, max4])
     float4 featBi = lerp(lerp(f00, f10, pp.x), lerp(f01, f11, pp.x), pp.y);
@@ -220,10 +220,12 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
     float3 diff4 = max4 - min4;
     float lrange = max(diff4.r, max(diff4.g, diff4.b));
 
-    // Coherent smooth-sided silhouette hybrid (SLM-cached 12-tap EASU)
+    // Refined SLM-cached 12-tap EASU hybrid:
+    //   Condition A: high-contrast 1D/solid step edges (lrange >= 0.65, smoothPairs >= 8)
+    //   Condition B: smooth slanted Phong 3D silhouettes (0.18 < lrange < 0.65, smoothPairs >= 7)
     float easuBlend = 0.0f;
     [branch]
-    if (lrange > 0.22f && lrange < 0.65f)
+    if (lrange > 0.18f && gEasuBlendScale > 0.001f)
     {
         F3 eb, ec, ee, eh, ei, el, en, eo;
         if (useSlm)
@@ -262,6 +264,10 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
         F1 kL = FastLumaCnn(ek); F1 lL = FastLumaCnn(el);
         F1 nL = FastLumaCnn(en); F1 oL = FastLumaCnn(eo);
 
+        F1 min12 = min(min(min(bL, cL), min(eL, fL)), min(min(min(gL, hL), min(iL, jL)), min(min(kL, lL), min(nL, oL))));
+        F1 max12 = max(max(max(bL, cL), max(eL, fL)), max(max(max(gL, hL), max(iL, jL)), max(max(kL, lL), max(nL, oL))));
+        float range12 = float(max12 - min12) * 0.5f;
+
         float lumaMin2 = min(min(float(fL), float(gL)), min(float(jL), float(kL)));
         float lumaMax2 = max(max(float(fL), float(gL)), max(float(jL), float(kL)));
         float lumaRng = max(lumaMax2 - lumaMin2, 1e-3f);
@@ -272,25 +278,28 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
                          || HasReversal(float(cL), float(gL), float(kL), float(oL), revMinAmp);
 
         uint smoothPairs =
-              (abs(float(bL - cL)) < 0.09f ? 1u : 0u)
-            + (abs(float(eL - fL)) < 0.09f ? 1u : 0u)
-            + (abs(float(fL - gL)) < 0.09f ? 1u : 0u)
-            + (abs(float(gL - hL)) < 0.09f ? 1u : 0u)
-            + (abs(float(iL - jL)) < 0.09f ? 1u : 0u)
-            + (abs(float(jL - kL)) < 0.09f ? 1u : 0u)
-            + (abs(float(kL - lL)) < 0.09f ? 1u : 0u)
-            + (abs(float(nL - oL)) < 0.09f ? 1u : 0u)
-            + (abs(float(bL - fL)) < 0.09f ? 1u : 0u)
-            + (abs(float(cL - gL)) < 0.09f ? 1u : 0u)
-            + (abs(float(eL - iL)) < 0.09f ? 1u : 0u)
-            + (abs(float(fL - jL)) < 0.09f ? 1u : 0u)
-            + (abs(float(gL - kL)) < 0.09f ? 1u : 0u)
-            + (abs(float(hL - lL)) < 0.09f ? 1u : 0u)
-            + (abs(float(jL - nL)) < 0.09f ? 1u : 0u)
-            + (abs(float(kL - oL)) < 0.09f ? 1u : 0u);
+              (abs(float(bL - cL)) < 0.075f ? 1u : 0u)
+            + (abs(float(eL - fL)) < 0.075f ? 1u : 0u)
+            + (abs(float(fL - gL)) < 0.075f ? 1u : 0u)
+            + (abs(float(gL - hL)) < 0.075f ? 1u : 0u)
+            + (abs(float(iL - jL)) < 0.075f ? 1u : 0u)
+            + (abs(float(jL - kL)) < 0.075f ? 1u : 0u)
+            + (abs(float(kL - lL)) < 0.075f ? 1u : 0u)
+            + (abs(float(nL - oL)) < 0.075f ? 1u : 0u)
+            + (abs(float(bL - fL)) < 0.075f ? 1u : 0u)
+            + (abs(float(cL - gL)) < 0.075f ? 1u : 0u)
+            + (abs(float(eL - iL)) < 0.075f ? 1u : 0u)
+            + (abs(float(fL - jL)) < 0.075f ? 1u : 0u)
+            + (abs(float(gL - kL)) < 0.075f ? 1u : 0u)
+            + (abs(float(hL - lL)) < 0.075f ? 1u : 0u)
+            + (abs(float(jL - nL)) < 0.075f ? 1u : 0u)
+            + (abs(float(kL - oL)) < 0.075f ? 1u : 0u);
+
+        bool isFlatAxisStep = (lrange >= 0.65f) && !isThinStroke && (smoothPairs >= 10u);
+        bool isSmoothSil    = (lrange <  0.65f) && (range12 < 0.42f) && !isThinStroke && (smoothPairs >= 7u);
 
         [branch]
-        if (!isThinStroke && smoothPairs >= 6u)
+        if (isFlatAxisStep || isSmoothSil)
         {
             F2 pH = F2(pp);
             F1 w00 = (F1(1.0) - pH.x) * (F1(1.0) - pH.y);
@@ -310,12 +319,21 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
             F1 invDirLen = zro ? F1(1.0) : rsqrt(max(dirR, F1(1e-4)));
             dir = zro ? F2(1.0, 0.0) : dir * invDirLen;
 
-            float diagFactor = saturate((2.0f * abs(float(dir.x) * float(dir.y)) - 0.12f) * 3.5f);
-            easuBlend = saturate((lrange - 0.22f) * 6.0f) * saturate((float(len) * 0.5f - 0.25f) * 3.0f) * diagFactor;
+            float diagness = 2.0f * abs(float(dir.x) * float(dir.y));
+            if (isFlatAxisStep)
+            {
+                easuBlend = saturate((0.10f - diagness) * 20.0f);
+            }
+            else
+            {
+                float dirGate   = saturate((diagness - 0.12f) * 3.5f);
+                float rangeGate = saturate((lrange - 0.18f) * 6.0f);
+                easuBlend = rangeGate * saturate((float(len) * 0.5f - 0.20f) * 3.5f) * dirGate;
+            }
+            easuBlend = saturate(easuBlend * gEasuBlendScale);
             [branch]
             if (easuBlend > 0.01f)
             {
-
                 len = len * F1(0.5);
                 len *= len;
                 F1 stretch = (dir.x * dir.x + dir.y * dir.y) / max(abs(dir.x), abs(dir.y));
@@ -341,15 +359,17 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
 
                 if (abs(accumWeight) > F1(1e-3))
                 {
-                    float3 easuRgb = clamp(float3(accumColor) / float(accumWeight), min4, max4);
+                    float3 rawEasu = float3(accumColor) / float(accumWeight);
+                    float3 easuRgb = lerp(rawEasu, clamp(rawEasu, min4, max4), saturate(gAntiRinging));
                     baseRgb = lerp(baseRgb, easuRgb, easuBlend);
                 }
             }
         }
     }
 
-    float textGuard = (1.0f - 0.70f * saturate((lrange - 0.55f) * 4.0f)) * (1.0f - 0.75f * easuBlend);
-    float3 outRgb = clamp(baseRgb + res * textGuard, min4, max4);
+    float textGuard = (1.0f - saturate(gTextGuardStrength) * saturate((lrange - 0.55f) * 4.0f)) * (1.0f - easuBlend);
+    float3 rawOut = baseRgb + res * (gResidualStrength * textGuard);
+    float3 outRgb = lerp(rawOut, clamp(rawOut, min4, max4), saturate(gAntiRinging));
 
     gOutputTex[dtid.xy] = float4(saturate(outRgb), 1.0f);
 }

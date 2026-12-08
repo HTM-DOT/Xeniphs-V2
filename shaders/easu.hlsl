@@ -19,6 +19,10 @@ cbuffer EasuConstants : register(b0)
     uint2  gDstSize;
     float2 gInvSrcSize;
     float2 gSrcOverDst;
+    float  gResidualStrength;
+    float  gEasuBlendScale;
+    float  gTextGuardStrength;
+    float  gAntiRinging;
 };
 
 Texture2D<float4>   gInputTex  : register(t0);
@@ -181,8 +185,9 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
     EasuTap(accumColor, accumWeight, F2( 1.0,  2.0) - pp, dir, scale, lob, clp, o);
 
     F3 bilinear = f * w00 + g * w10 + j * w01 + k * w11;
+    F3 rawEasu = (abs(accumWeight) > F1(1e-3)) ? (accumColor / accumWeight) : bilinear;
     F3 outRgb = (abs(accumWeight) > F1(1e-3))
-        ? clamp(accumColor / accumWeight, min4, max4)
+        ? lerp(rawEasu, clamp(rawEasu, min4, max4), F1(saturate(gAntiRinging)))
         : bilinear;
 
     gOutputTex[dtid.xy] = float4(saturate(float3(outRgb)), 1.0f);

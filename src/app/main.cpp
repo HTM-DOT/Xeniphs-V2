@@ -1,10 +1,12 @@
 #include "common/types.h"
 #include "common/gpu_selector.h"
 #include "upscaler/upscale_session.h"
+#include "app/live_tuner_window.h"
 
 #include <commctrl.h>
 #include <winrt/Windows.Foundation.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -24,9 +26,13 @@ constexpr int IDC_START_STOP    = 1008;
 constexpr int IDC_STATUS_TEXT   = 1009;
 constexpr int IDC_PRESET_COMBO  = 1010;
 constexpr int IDC_AA_COMBO      = 1011;
+constexpr int IDC_LIVE_TUNER    = 1012;
 
 constexpr int HOTKEY_START_STOP = 1;
 constexpr int HOTKEY_TOGGLE_HUD = 2;
+constexpr int HOTKEY_LIVE_TUNER = 3;
+constexpr int HOTKEY_BYPASS     = 4;
+constexpr int HOTKEY_SPLIT      = 5;
 
 constexpr UINT_PTR TIMER_COUNTDOWN = 1;
 constexpr UINT_PTR TIMER_TELEMETRY = 2;
@@ -43,12 +49,14 @@ struct AppState {
     HWND cursorChk = nullptr;
     HWND hudChk = nullptr;
     HWND startBtn = nullptr;
+    HWND tunerBtn = nullptr;
     HWND statusLabel = nullptr;
     HFONT uiFont = nullptr;
 
     std::vector<AdapterInfo> adapters;
     UpscalerConfig config{};
     UpscaleSession session;
+    LiveTunerWindow tunerWindow;
 
     bool countingDown = false;
     int countdownRemaining = 0;
@@ -94,6 +102,16 @@ void UpdateSharpnessLabel(AppState& s) {
     SetWindowTextW(s.sharpLabel, buf);
 }
 
+void SyncMainUiFromConfig(AppState& s) {
+    SendMessageW(s.presetCombo, CB_SETCURSEL, (s.config.preset == UpscalePreset::FastEasu) ? 1 : 0, 0);
+    int aaSel = (s.config.aaMode == AntiAliasingMode::Off) ? 2
+              : ((s.config.aaMode == AntiAliasingMode::SmaaFast) ? 1 : 0);
+    SendMessageW(s.aaCombo, CB_SETCURSEL, aaSel, 0);
+    int sharpPos = std::clamp(static_cast<int>(std::lround(s.config.sharpness * 100.0f)), 0, 100);
+    SendMessageW(s.sharpSlider, TBM_SETPOS, TRUE, sharpPos);
+    UpdateSharpnessLabel(s);
+}
+
 void SetStatusText(AppState& s, const std::wstring& txt) {
     SetWindowTextW(s.statusLabel, txt.c_str());
 }
@@ -115,13 +133,15 @@ void UpdateButtonsAndStatus(AppState& s) {
             t.fp16Active ? L"FP16" : L"FP32",
             t.fps, t.gpuMs, t.p99FrameMs);
         SetStatusText(s, st);
+        s.tunerWindow.UpdateTelemetry(t, true);
     } else {
         SetWindowTextW(s.startBtn, L"Start Scaling (Ctrl+Alt+S)");
         LiveTelemetry t = s.session.GetTelemetry();
+        s.tunerWindow.UpdateTelemetry(t, false);
         if (!t.lastError.empty()) {
             SetStatusText(s, L"Stopped: " + Utf8ToWide(t.lastError));
         } else {
-            SetStatusText(s, L"Idle | Hotkeys: Ctrl+Alt+S Start/Stop, Ctrl+Alt+H HUD, Esc Stop");
+            SetStatusText(s, L"Idle | Ctrl+Alt+S Start | T Tuner | B Bypass | V Split | H HUD");
         }
     }
 }
@@ -229,7 +249,8 @@ void CreateChildControls(AppState& s, HWND hwnd) {
 
     s.hudChk = makeCtrl(L"BUTTON", L"Show Performance HUD (Ctrl+Alt+H)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 250, 388, 24, IDC_HUD_CHK);
 
-    s.startBtn = makeCtrl(L"BUTTON", L"Start Scaling (Ctrl+Alt+S)", BS_DEFPUSHBUTTON | WS_TABSTOP, 16, 286, 388, 34, IDC_START_STOP);
+    s.startBtn = makeCtrl(L"BUTTON", L"Start Scaling (Ctrl+Alt+S)", BS_DEFPUSHBUTTON | WS_TABSTOP, 16, 286, 232, 34, IDC_START_STOP);
+    s.tunerBtn = makeCtrl(L"BUTTON", L"Live Tuner (Ctrl+Alt+T)", WS_TABSTOP, 256, 286, 148, 34, IDC_LIVE_TUNER);
     s.statusLabel = makeCtrl(L"STATIC", L"Idle", 0, 16, 332, 388, 42, IDC_STATUS_TEXT);
 
     UpdateSharpnessLabel(s);
@@ -245,8 +266,20 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
         state->mainHwnd = hwnd;
         CreateChildControls(*state, hwnd);
+        state->config = ReadConfigFromUi(*state);
+        state->tunerWindow.Create(GetModuleHandleW(nullptr), hwnd, state->config, [state](const UpscalerConfig& updated) {
+            state->config.preset = updated.preset;
+            state->config.aaMode = updated.aaMode;
+            state->config.sharpness = updated.sharpness;
+            state->config.tuning = updated.tuning;
+            SyncMainUiFromConfig(*state);
+            state->session.UpdateConfig(state->config);
+        });
         RegisterHotKey(hwnd, HOTKEY_START_STOP, MOD_CONTROL | MOD_ALT, 'S');
         RegisterHotKey(hwnd, HOTKEY_TOGGLE_HUD, MOD_CONTROL | MOD_ALT, 'H');
+        RegisterHotKey(hwnd, HOTKEY_LIVE_TUNER, MOD_CONTROL | MOD_ALT, 'T');
+        RegisterHotKey(hwnd, HOTKEY_BYPASS,     MOD_CONTROL | MOD_ALT, 'B');
+        RegisterHotKey(hwnd, HOTKEY_SPLIT,      MOD_CONTROL | MOD_ALT, 'V');
         return 0;
     }
     case WM_COMMAND: {
@@ -255,9 +288,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         const int code = HIWORD(wParam);
         if (id == IDC_START_STOP) {
             TriggerStartOrStop(*state, false);
+        } else if (id == IDC_LIVE_TUNER) {
+            state->config = ReadConfigFromUi(*state);
+            state->tunerWindow.SyncFromConfig(state->config);
+            state->tunerWindow.ToggleVisible();
         } else if (id == IDC_ASPECT_CHK || id == IDC_CURSOR_CHK || id == IDC_HUD_CHK ||
                    ((id == IDC_PRESET_COMBO || id == IDC_AA_COMBO) && code == CBN_SELCHANGE)) {
             state->config = ReadConfigFromUi(*state);
+            state->tunerWindow.SyncFromConfig(state->config);
             state->session.UpdateConfig(state->config);
         }
         return 0;
@@ -266,6 +304,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (state && reinterpret_cast<HWND>(lParam) == state->sharpSlider) {
             UpdateSharpnessLabel(*state);
             state->config = ReadConfigFromUi(*state);
+            state->tunerWindow.SyncFromConfig(state->config);
             state->session.UpdateConfig(state->config);
         }
         return 0;
@@ -278,6 +317,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             const bool next = (SendMessageW(state->hudChk, BM_GETCHECK, 0, 0) != BST_CHECKED);
             SendMessageW(state->hudChk, BM_SETCHECK, next ? BST_CHECKED : BST_UNCHECKED, 0);
             state->config = ReadConfigFromUi(*state);
+            state->session.UpdateConfig(state->config);
+        } else if (wParam == HOTKEY_LIVE_TUNER) {
+            state->config = ReadConfigFromUi(*state);
+            state->tunerWindow.SyncFromConfig(state->config);
+            state->tunerWindow.ToggleVisible();
+        } else if (wParam == HOTKEY_BYPASS) {
+            state->config.tuning.bypassUpscaler = !state->config.tuning.bypassUpscaler;
+            state->tunerWindow.SyncFromConfig(state->config);
+            state->session.UpdateConfig(state->config);
+        } else if (wParam == HOTKEY_SPLIT) {
+            uint32_t nextSplit = (static_cast<uint32_t>(state->config.tuning.splitMode) + 1u) % 3u;
+            state->config.tuning.splitMode = static_cast<SplitCompareMode>(nextSplit);
+            state->tunerWindow.SyncFromConfig(state->config);
             state->session.UpdateConfig(state->config);
         }
         return 0;
@@ -318,7 +370,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (state) {
             UnregisterHotKey(hwnd, HOTKEY_START_STOP);
             UnregisterHotKey(hwnd, HOTKEY_TOGGLE_HUD);
+            UnregisterHotKey(hwnd, HOTKEY_LIVE_TUNER);
+            UnregisterHotKey(hwnd, HOTKEY_BYPASS);
+            UnregisterHotKey(hwnd, HOTKEY_SPLIT);
             StopScalingOrCountdown(*state);
+            state->tunerWindow.Destroy();
             if (state->uiFont) {
                 DeleteObject(state->uiFont);
                 state->uiFont = nullptr;

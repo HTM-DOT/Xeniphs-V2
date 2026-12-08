@@ -35,6 +35,39 @@ enum class AntiAliasingMode : uint32_t {
     SmaaFast = 2,      // Lighter: color edges, 16 ortho / 8 diag, corner rounding 0.20, UI/text/texture mask
 };
 
+enum class SplitCompareMode : uint32_t {
+    Off = 0,
+    Bilinear = 1,
+    Nearest = 2,
+};
+
+struct LiveTuningParams {
+    // SMAA manual override (when false, uses AntiAliasingMode preset defaults)
+    bool smaaOverride = false;
+    float smaaThreshold = 0.08f;        // [0.02, 0.30]
+    float smaaCornerRounding = 0.15f;   // [0.00, 1.00]
+    uint32_t smaaMaxSearchSteps = 24;   // [4, 32]
+    uint32_t smaaMaxDiagSteps = 8;      // [0, 16]
+    float smaaAaGuard = 1.0f;           // [0.0, 2.0] (0 = off, 1 = default)
+    float smaaUiProtect = 1.0f;         // [0.0, 1.0] (0 = off, 1 = default)
+
+    // CNN / EASU reconstruction
+    float cnnResidualStrength = 1.0f;   // [0.0, 2.5]
+    float cnnEasuBlendScale = 1.0f;     // [0.0, 2.0]
+    float cnnTextGuardStrength = 1.0f;  // [0.0, 1.0]
+    float cnnAntiRinging = 1.0f;        // [0.0, 1.0]
+
+    // RCAS sharpening
+    float rcasMaxLobe = 0.1875f;        // [0.05, 0.25]
+    float rcasHighContrastGuard = 0.55f;// [0.0, 1.0]
+    float rcasNoiseSuppression = 0.50f; // [0.0, 1.0]
+
+    // Live comparison
+    bool bypassUpscaler = false;
+    SplitCompareMode splitMode = SplitCompareMode::Off;
+    float splitPosition = 0.50f;        // [0.05, 0.95]
+};
+
 struct UpscalerConfig {
     GpuPreferenceMode gpuMode = GpuPreferenceMode::Auto;
     LUID explicitLuid{0, 0};
@@ -46,6 +79,7 @@ struct UpscalerConfig {
     bool showHud = false;
     bool forceFp32 = false;
     uint32_t scaleDelaySeconds = 0; // 0, 3, 5
+    LiveTuningParams tuning{};
 };
 
 // Never bake the OS cursor into the WGC frame when the live OS cursor is visible on top of the

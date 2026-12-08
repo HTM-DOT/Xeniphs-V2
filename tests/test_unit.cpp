@@ -1,6 +1,7 @@
 #include "common/types.h"
 #include "common/gpu_selector.h"
 #include "common/metrics.h"
+#include "common/preset_io.h"
 #include "upscaler/d3d12_upscaler.h"
 #include "upscaler/wgc_capture.h"
 #include "upscaler/overlay_window.h"
@@ -535,6 +536,11 @@ void TestSmaa1xBothGpus() {
                     // 1px checkerboard block (protected by micro-texture / crossing guard)
                     uint8_t v = ((x + y) & 1u) ? 230 : 25;
                     colorSrc[idx + 0] = v; colorSrc[idx + 1] = v; colorSrc[idx + 2] = v; colorSrc[idx + 3] = 255;
+                } else if (x >= 900 && x < 1100 && y >= 100 && y < 300) {
+                    // Sharp 90-degree white rectangle on dark background (straight walls must stay unblurred near corners)
+                    bool inside = (x >= 950 && x < 1050 && y >= 150 && y < 250);
+                    uint8_t v = inside ? 235 : 25;
+                    colorSrc[idx + 0] = v; colorSrc[idx + 1] = v; colorSrc[idx + 2] = v; colorSrc[idx + 3] = 255;
                 } else {
                     // Isoluminant blue vs orange-gold diagonal edge + 45-deg step
                     bool fg = (y < 360) ? ((static_cast<int>(y) - 180) > static_cast<int>(x) / 4) : (static_cast<int>(y) - 360 > static_cast<int>(x));
@@ -581,9 +587,20 @@ void TestSmaa1xBothGpus() {
             }
         }
         const double chkMeanDelta = chkDeltaSum / std::max<uint32_t>(1, chkCount);
+        double wallDeltaSum = 0.0;
+        uint32_t wallCount = 0;
+        for (uint32_t y = 240; y <= 270; ++y) {
+            for (uint32_t x = 1420; x <= 1430; ++x) {
+                size_t idx = (static_cast<size_t>(y) * 1920 + x) * 4;
+                wallDeltaSum += std::abs(static_cast<int>(cOn[idx]) - static_cast<int>(cOff[idx]));
+                ++wallCount;
+            }
+        }
+        const double wallMeanDelta = wallDeltaSum / std::max<uint32_t>(1, wallCount);
         CHECK(colorEdgeBlended > 20);
         CHECK(diag45Blended > 20);
         CHECK(chkMeanDelta < 12.0);
+        CHECK(wallMeanDelta < 2.0);
 
         tex = up.EnsureTestInputTexture(srcW, srcH, src.data());
 
@@ -599,8 +616,8 @@ void TestSmaa1xBothGpus() {
         }
         up.WaitIdle();
         const double avgSmaa = sumSmaa / std::max<uint32_t>(1, cnt);
-        std::printf("  [SMAA Ultra-Safe %s] avg=%.3f ms (budget<=%.2f ms), aaGrays Off=%d -> On=%d, colorBlended=%d, diag45=%d, chkDelta=%.2f, FP16vs32 maxDelta=%d\n",
-            label, avgSmaa, maxSmaaMs, aaGraysOff, aaGraysOn, colorEdgeBlended, diag45Blended, chkMeanDelta, maxDelta);
+        std::printf("  [SMAA Ultra-Safe %s] avg=%.3f ms (budget<=%.2f ms), aaGrays Off=%d -> On=%d, colorBlended=%d, diag45=%d, chkDelta=%.2f, wallDelta=%.2f, FP16vs32 maxDelta=%d\n",
+            label, avgSmaa, maxSmaaMs, aaGraysOff, aaGraysOn, colorEdgeBlended, diag45Blended, chkMeanDelta, wallMeanDelta, maxDelta);
         CHECK(avgSmaa > 0.0 && avgSmaa <= maxSmaaMs);
     };
     runSmaa(GpuPreferenceMode::Auto, "Iris Xe", 1.20);
@@ -708,6 +725,88 @@ void TestGameDetailCnnBothGpus() {
     runCnn(GpuPreferenceMode::DiscreteGpu, "GTX 1650", 4.5, 220.0);
 }
 
+void TestLiveTunerAndPresets() {
+    // 1. JSON round-trip check
+    UpscalerConfig src{};
+    src.preset = UpscalePreset::FastEasu;
+    src.aaMode = AntiAliasingMode::SmaaFast;
+    src.sharpness = 0.72f;
+    src.tuning.rcasMaxLobe = 0.225f;
+    src.tuning.rcasHighContrastGuard = 0.30f;
+    src.tuning.rcasNoiseSuppression = 0.25f;
+    src.tuning.cnnResidualStrength = 1.65f;
+    src.tuning.cnnEasuBlendScale = 0.45f;
+    src.tuning.cnnTextGuardStrength = 0.80f;
+    src.tuning.cnnAntiRinging = 0.60f;
+    src.tuning.smaaOverride = true;
+    src.tuning.smaaThreshold = 0.05f;
+    src.tuning.smaaMaxSearchSteps = 32;
+    src.tuning.smaaMaxDiagSteps = 12;
+    src.tuning.smaaAaGuard = 0.50f;
+    src.tuning.smaaUiProtect = 0.40f;
+    src.tuning.bypassUpscaler = true;
+    src.tuning.splitMode = SplitCompareMode::Nearest;
+    src.tuning.splitPosition = 0.62f;
+
+    const std::string json = SerializeConfigToJson(src);
+    UpscalerConfig dst{};
+    CHECK(DeserializeConfigFromJson(json, dst));
+    CHECK(dst.preset == src.preset);
+    CHECK(dst.aaMode == src.aaMode);
+    CHECK(std::abs(dst.sharpness - src.sharpness) < 1e-3f);
+    CHECK(std::abs(dst.tuning.rcasMaxLobe - src.tuning.rcasMaxLobe) < 1e-3f);
+    CHECK(std::abs(dst.tuning.cnnResidualStrength - src.tuning.cnnResidualStrength) < 1e-3f);
+    CHECK(dst.tuning.smaaOverride == true);
+    CHECK(dst.tuning.smaaMaxSearchSteps == 32);
+    CHECK(dst.tuning.smaaMaxDiagSteps == 12);
+    CHECK(dst.tuning.bypassUpscaler == true);
+    CHECK(dst.tuning.splitMode == SplitCompareMode::Nearest);
+    CHECK(std::abs(dst.tuning.splitPosition - 0.62f) < 1e-3f);
+
+    // 2. GPU Split-Screen A/B divider & Bypass execution check on Iris Xe
+    ComPtr<IDXGIAdapter1> adapter;
+    AdapterInfo info{};
+    CHECK(SUCCEEDED(SelectAdapter(GpuPreferenceMode::Auto, nullptr, adapter, info)));
+
+    D3D12Upscaler up;
+    CHECK(up.Init(adapter.Get(), info, 1920, 1080, nullptr, true));
+
+    const uint32_t srcW = 1280, srcH = 720;
+    std::vector<uint8_t> img(static_cast<size_t>(srcW) * srcH * 4, 255);
+    for (uint32_t y = 0; y < srcH; ++y) {
+        for (uint32_t x = 0; x < srcW; ++x) {
+            size_t idx = (static_cast<size_t>(y) * srcW + x) * 4;
+            img[idx + 0] = 40;
+            img[idx + 1] = 80;
+            img[idx + 2] = 120;
+            img[idx + 3] = 255;
+        }
+    }
+    ID3D12Resource* tex = up.EnsureTestInputTexture(srcW, srcH, img.data());
+    CHECK(tex != nullptr);
+
+    UpscalerConfig splitCfg{};
+    splitCfg.tuning.splitMode = SplitCompareMode::Bilinear;
+    splitCfg.tuning.splitPosition = 0.50f;
+    GpuTimingResult timing{};
+    CHECK(up.ProcessFrame(0, tex, srcW, srcH, splitCfg, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, timing));
+
+    std::vector<uint8_t> outBgra;
+    CHECK(up.ReadbackLastFrameBGRA(outBgra));
+    // Divider line at x = 960 (0.5 * 1920) should be cyan (R~51, G~242, B~255)
+    size_t divIdx = (static_cast<size_t>(540) * 1920 + 960) * 4;
+    CHECK(outBgra[divIdx + 0] > 230 && outBgra[divIdx + 1] > 220 && outBgra[divIdx + 2] < 80);
+
+    // Bypass mode should preserve flat color without error
+    UpscalerConfig bypassCfg{};
+    bypassCfg.tuning.bypassUpscaler = true;
+    CHECK(up.ProcessFrame(0, tex, srcW, srcH, bypassCfg, D3D12_RESOURCE_STATE_COMMON, nullptr, 0, false, true, nullptr, timing));
+    CHECK(up.ReadbackLastFrameBGRA(outBgra));
+    CHECK(std::abs(static_cast<int>(outBgra[divIdx + 0]) - 40) <= 2);
+    CHECK(std::abs(static_cast<int>(outBgra[divIdx + 1]) - 80) <= 2);
+    CHECK(std::abs(static_cast<int>(outBgra[divIdx + 2]) - 120) <= 2);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -732,6 +831,7 @@ int main(int argc, char** argv) {
     if (FilterMatches(filter, "cnn")) TestGameDetailCnnBothGpus();
     if (FilterMatches(filter, "wgc")) TestWgcAndOverlay(requireWgc);
     if (FilterMatches(filter, "cursor")) TestCursorGuardAndClip();
+    if (FilterMatches(filter, "tuner")) TestLiveTunerAndPresets();
 
     std::printf("Unit test assertions: %d passed, %d failed\n", gPass, gFail);
     return (gFail == 0) ? 0 : 1;

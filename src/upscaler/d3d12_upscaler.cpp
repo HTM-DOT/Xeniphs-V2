@@ -56,6 +56,10 @@ struct EasuCB {
     float invSrcH;
     float srcOverDstX;
     float srcOverDstY;
+    float residualStrength;
+    float easuBlendScale;
+    float textGuardStrength;
+    float antiRinging;
 };
 
 struct RcasCB {
@@ -66,7 +70,15 @@ struct RcasCB {
     uint32_t srcW;
     uint32_t srcH;
     float sharpness;
-    float pad;
+    float maxLobe;
+    float highContrastGuard;
+    float noiseSuppression;
+    uint32_t compareMode;
+    float splitPos;
+    uint32_t rawSrcW;
+    uint32_t rawSrcH;
+    float pad0;
+    float pad1;
 };
 
 struct SmaaCB {
@@ -78,6 +90,8 @@ struct SmaaCB {
     float cornerRounding;
     uint32_t maxSearchSteps;
     uint32_t flagsAndDiag;
+    float aaGuard;
+    float uiProtect;
 };
 
 struct HudCB {
@@ -343,7 +357,7 @@ bool D3D12Upscaler::CreateRootSignaturesAndPipelines() {
 
         D3D12_ROOT_PARAMETER1 params[3]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        params[0].Constants = {0, 0, 8};
+        params[0].Constants = {0, 0, 12};
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[1].DescriptorTable = {1, &rSrv};
         params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -380,7 +394,7 @@ bool D3D12Upscaler::CreateRootSignaturesAndPipelines() {
 
         D3D12_ROOT_PARAMETER1 params[5]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        params[0].Constants = {0, 0, 8};
+        params[0].Constants = {0, 0, 10};
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[1].DescriptorTable = {1, &rT0};
         params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -437,7 +451,7 @@ bool D3D12Upscaler::CreateRootSignaturesAndPipelines() {
 
         D3D12_ROOT_PARAMETER1 params[5]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        params[0].Constants = {0, 0, 8};
+        params[0].Constants = {0, 0, 12};
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         params[1].Descriptor = {1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
         params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -480,21 +494,35 @@ bool D3D12Upscaler::CreateRootSignaturesAndPipelines() {
         }
     }
 
-    // 2. RCAS Graphics Root Signature: [0] 8 root constants b0, [1] table t0
+    // 2. RCAS Graphics Root Signature: [0] 16 root constants b0, [1] table t0 (upscaled), [2] table t1 (raw input), static s0 linear clamp
     {
-        D3D12_DESCRIPTOR_RANGE1 rSrv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
-        D3D12_ROOT_PARAMETER1 params[2]{};
+        D3D12_DESCRIPTOR_RANGE1 rSrv0{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+        D3D12_DESCRIPTOR_RANGE1 rSrv1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
+        D3D12_ROOT_PARAMETER1 params[3]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        params[0].Constants = {0, 0, 8};
+        params[0].Constants = {0, 0, 16};
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[1].DescriptorTable = {1, &rSrv};
+        params[1].DescriptorTable = {1, &rSrv0};
         params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[2].DescriptorTable = {1, &rSrv1};
+        params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+        D3D12_STATIC_SAMPLER_DESC samp{};
+        samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        samp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        samp.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        samp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        samp.ShaderRegister = 0;
+        samp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
         D3D12_VERSIONED_ROOT_SIGNATURE_DESC rsd{};
         rsd.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-        rsd.Desc_1_1.NumParameters = 2;
+        rsd.Desc_1_1.NumParameters = 3;
         rsd.Desc_1_1.pParameters = params;
+        rsd.Desc_1_1.NumStaticSamplers = 1;
+        rsd.Desc_1_1.pStaticSamplers = &samp;
 
         ComPtr<ID3DBlob> sigBlob, errBlob;
         if (!HrOk(D3D12SerializeVersionedRootSignature(&rsd, &sigBlob, &errBlob), "SerializeRcasRS")) return false;
@@ -1050,9 +1078,10 @@ bool D3D12Upscaler::ProcessFrame(
         }
     }
 
-    const bool runSmaa = (cfg.aaMode != AntiAliasingMode::Off);
+    const bool bypassAll = cfg.tuning.bypassUpscaler;
+    const bool runSmaa = !bypassAll && (cfg.aaMode != AntiAliasingMode::Off);
     const bool smaaUltraSafe = (cfg.aaMode == AntiAliasingMode::SmaaUltraSafe);
-    const bool runCnn  = (cfg.preset == UpscalePreset::GameDetailCnn);
+    const bool runCnn  = !bypassAll && (cfg.preset == UpscalePreset::GameDetailCnn);
     if (runSmaa && (srcWidth > smaaCapW_ || srcHeight > smaaCapH_)) {
         if (!EnsureSmaaResources(srcWidth, srcHeight)) return false;
     }
@@ -1076,9 +1105,9 @@ bool D3D12Upscaler::ProcessFrame(
     // Timestamp begin
     cmdList_->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 4 + 0);
 
-    // Transition external input -> NON_PIXEL_SHADER_RESOURCE
-    if (inputStateBeforeAfter != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
-        auto b = TransitionBarrier(inputResource, inputStateBeforeAfter, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    // Transition external input -> ALL_SHADER_RESOURCE (compute + RCAS split/bypass sampling)
+    if (inputStateBeforeAfter != D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE) {
+        auto b = TransitionBarrier(inputResource, inputStateBeforeAfter, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
         cmdList_->ResourceBarrier(1, &b);
     }
 
@@ -1111,10 +1140,22 @@ bool D3D12Upscaler::ProcessFrame(
         smaaCb.srcH = srcHeight;
         smaaCb.invSrcW = 1.0f / static_cast<float>(srcWidth);
         smaaCb.invSrcH = 1.0f / static_cast<float>(srcHeight);
-        smaaCb.threshold = smaaUltraSafe ? 0.08f : 0.10f;
-        smaaCb.cornerRounding = smaaUltraSafe ? 0.15f : 0.20f;
-        smaaCb.maxSearchSteps = smaaUltraSafe ? 24u : 16u;
-        smaaCb.flagsAndDiag = 8u | 0x10000u;
+        if (cfg.tuning.smaaOverride) {
+            smaaCb.threshold = std::clamp(cfg.tuning.smaaThreshold, 0.01f, 0.50f);
+            smaaCb.cornerRounding = std::clamp(cfg.tuning.smaaCornerRounding, 0.0f, 1.0f);
+            smaaCb.maxSearchSteps = std::clamp(cfg.tuning.smaaMaxSearchSteps, 1u, 32u);
+            const uint32_t diagSteps = std::clamp(cfg.tuning.smaaMaxDiagSteps, 0u, 16u);
+            smaaCb.flagsAndDiag = diagSteps | 0x10000u;
+            smaaCb.aaGuard = std::clamp(cfg.tuning.smaaAaGuard, 0.0f, 2.0f);
+            smaaCb.uiProtect = std::clamp(cfg.tuning.smaaUiProtect, 0.0f, 1.0f);
+        } else {
+            smaaCb.threshold = smaaUltraSafe ? 0.08f : 0.10f;
+            smaaCb.cornerRounding = smaaUltraSafe ? 0.15f : 0.20f;
+            smaaCb.maxSearchSteps = smaaUltraSafe ? 24u : 16u;
+            smaaCb.flagsAndDiag = 8u | 0x10000u;
+            smaaCb.aaGuard = 1.0f;
+            smaaCb.uiProtect = 1.0f;
+        }
 
         const UINT gx = (srcWidth + 7) / 8;
         const UINT gy = (srcHeight + 7) / 8;
@@ -1128,7 +1169,7 @@ bool D3D12Upscaler::ProcessFrame(
         // 0a. Edge detection
         cmdList_->SetComputeRootSignature(smaaRootSig_.Get());
         cmdList_->SetPipelineState(useFp16 ? smaaEdgePsoFp16_.Get() : smaaEdgePsoFp32_.Get());
-        cmdList_->SetComputeRoot32BitConstants(0, 8, &smaaCb, 0);
+        cmdList_->SetComputeRoot32BitConstants(0, 10, &smaaCb, 0);
         cmdList_->SetComputeRootDescriptorTable(1, inSrv);
         cmdList_->SetComputeRootDescriptorTable(2, hSlot(13));
         cmdList_->SetComputeRootDescriptorTable(3, hSlot(13));
@@ -1169,14 +1210,7 @@ bool D3D12Upscaler::ProcessFrame(
     // Timestamp SMAA end (always write slot*4+1 so t1==t0 when SMAA off)
     cmdList_->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 4 + 1);
 
-    // Transition intermediate -> UNORDERED_ACCESS
-    if (intermediateState_ != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
-        auto b = TransitionBarrier(intermediateTex_.Get(), intermediateState_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        cmdList_->ResourceBarrier(1, &b);
-        intermediateState_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    }
-
-    // Pass 1: Either Game Detail CNN (4 tiled passes) or Fast EASU (1 pass)
+    // Pass 1: Either Game Detail CNN (4 tiled passes) or Fast EASU (1 pass), skipped on full bypass
     EasuCB easuCb{};
     easuCb.srcW = srcWidth;
     easuCb.srcH = srcHeight;
@@ -1186,92 +1220,100 @@ bool D3D12Upscaler::ProcessFrame(
     easuCb.invSrcH = 1.0f / static_cast<float>(srcHeight);
     easuCb.srcOverDstX = static_cast<float>(srcWidth) / static_cast<float>(dstRect.width);
     easuCb.srcOverDstY = static_cast<float>(srcHeight) / static_cast<float>(dstRect.height);
+    easuCb.residualStrength = std::clamp(cfg.tuning.cnnResidualStrength, 0.0f, 3.0f);
+    easuCb.easuBlendScale = std::clamp(cfg.tuning.cnnEasuBlendScale, 0.0f, 2.5f);
+    easuCb.textGuardStrength = std::clamp(cfg.tuning.cnnTextGuardStrength, 0.0f, 1.0f);
+    easuCb.antiRinging = std::clamp(cfg.tuning.cnnAntiRinging, 0.0f, 1.0f);
 
-    D3D12_GPU_DESCRIPTOR_HANDLE upInSrv = gpuBase;
-    upInSrv.ptr += upscaleSrcSrvSlot * srvDescSize_;
-    D3D12_GPU_DESCRIPTOR_HANDLE interUav = gpuBase;
-    interUav.ptr += 4 * srvDescSize_;
+    if (!bypassAll) {
+        // Transition intermediate -> UNORDERED_ACCESS
+        if (intermediateState_ != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+            auto b = TransitionBarrier(intermediateTex_.Get(), intermediateState_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            cmdList_->ResourceBarrier(1, &b);
+            intermediateState_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        }
 
-    if (runCnn) {
-        auto hSlot = [&](uint32_t idx) {
-            D3D12_GPU_DESCRIPTOR_HANDLE g = gpuBase;
-            g.ptr += idx * srvDescSize_;
-            return g;
-        };
+        D3D12_GPU_DESCRIPTOR_HANDLE upInSrv = gpuBase;
+        upInSrv.ptr += upscaleSrcSrvSlot * srvDescSize_;
+        D3D12_GPU_DESCRIPTOR_HANDLE interUav = gpuBase;
+        interUav.ptr += 4 * srvDescSize_;
 
-        // Ensure feat1 & feat2 are UAV
-        {
-            D3D12_RESOURCE_BARRIER fBars[2]{};
-            uint32_t nf = 0;
-            if (cnnFeat1State_ != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
-                fBars[nf++] = TransitionBarrier(cnnFeat1_.Get(), cnnFeat1State_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                cnnFeat1State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        if (runCnn) {
+            auto hSlot = [&](uint32_t idx) {
+                D3D12_GPU_DESCRIPTOR_HANDLE g = gpuBase;
+                g.ptr += idx * srvDescSize_;
+                return g;
+            };
+
+            // Ensure feat1 & feat2 are UAV
+            {
+                D3D12_RESOURCE_BARRIER fBars[2]{};
+                uint32_t nf = 0;
+                if (cnnFeat1State_ != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+                    fBars[nf++] = TransitionBarrier(cnnFeat1_.Get(), cnnFeat1State_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    cnnFeat1State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                }
+                if (cnnFeat2State_ != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+                    fBars[nf++] = TransitionBarrier(cnnFeat2_.Get(), cnnFeat2State_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    cnnFeat2State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                }
+                if (nf > 0) cmdList_->ResourceBarrier(nf, fBars);
             }
-            if (cnnFeat2State_ != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
-                fBars[nf++] = TransitionBarrier(cnnFeat2_.Get(), cnnFeat2State_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                cnnFeat2State_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+            const UINT gx720 = (srcWidth + 15) / 16;
+            const UINT gy720 = (srcHeight + 15) / 16;
+            const UINT gxOut = (easuCb.dstW + 15) / 16;
+            const UINT gyOut = (easuCb.dstH + 15) / 16;
+
+            cmdList_->SetComputeRootSignature(cnnRootSig_.Get());
+            cmdList_->SetComputeRoot32BitConstants(0, 12, &easuCb, 0);
+            cmdList_->SetComputeRootConstantBufferView(1, cnnWeightsCb_->GetGPUVirtualAddress());
+
+            // L1: src -> feat1
+            cmdList_->SetPipelineState(useFp16 ? cnnL1PsoFp16_.Get() : cnnL1PsoFp32_.Get());
+            cmdList_->SetComputeRootDescriptorTable(2, upInSrv);
+            cmdList_->SetComputeRootDescriptorTable(4, hSlot(16));
+            cmdList_->Dispatch(gx720, gy720, 1);
+
+            {
+                auto b1 = TransitionBarrier(cnnFeat1_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                cmdList_->ResourceBarrier(1, &b1);
+                cnnFeat1State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             }
-            if (nf > 0) cmdList_->ResourceBarrier(nf, fBars);
+
+            // Fused L2 + L3 + skip in groupshared SLM: feat1 -> feat2
+            cmdList_->SetPipelineState(useFp16 ? cnnL2PsoFp16_.Get() : cnnL2PsoFp32_.Get());
+            cmdList_->SetComputeRootDescriptorTable(2, hSlot(17));
+            cmdList_->SetComputeRootDescriptorTable(4, hSlot(18));
+            cmdList_->Dispatch(gx720, gy720, 1);
+
+            {
+                auto b2 = TransitionBarrier(cnnFeat2_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                cmdList_->ResourceBarrier(1, &b2);
+                cnnFeat2State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            }
+
+            // L4 Reconstruction: groupshared 4x4 Lanczos2(src) + C^0 8->3 residual(feat2) -> intermediateTex_
+            cmdList_->SetPipelineState(useFp16 ? cnnReconPsoFp16_.Get() : cnnReconPsoFp32_.Get());
+            cmdList_->SetComputeRootDescriptorTable(2, upInSrv);
+            cmdList_->SetComputeRootDescriptorTable(3, hSlot(19));
+            cmdList_->SetComputeRootDescriptorTable(4, interUav);
+            cmdList_->Dispatch(gxOut, gyOut, 1);
+        } else {
+            cmdList_->SetComputeRootSignature(easuRootSig_.Get());
+            cmdList_->SetPipelineState(useFp16 ? easuPsoFp16_.Get() : easuPsoFp32_.Get());
+            cmdList_->SetComputeRoot32BitConstants(0, 12, &easuCb, 0);
+            cmdList_->SetComputeRootDescriptorTable(1, upInSrv);
+            cmdList_->SetComputeRootDescriptorTable(2, interUav);
+            cmdList_->Dispatch((easuCb.dstW + 7) / 8, (easuCb.dstH + 7) / 8, 1);
         }
-
-        const UINT gx720 = (srcWidth + 15) / 16;
-        const UINT gy720 = (srcHeight + 15) / 16;
-        const UINT gxOut = (easuCb.dstW + 15) / 16;
-        const UINT gyOut = (easuCb.dstH + 15) / 16;
-
-        cmdList_->SetComputeRootSignature(cnnRootSig_.Get());
-        cmdList_->SetComputeRoot32BitConstants(0, 8, &easuCb, 0);
-        cmdList_->SetComputeRootConstantBufferView(1, cnnWeightsCb_->GetGPUVirtualAddress());
-
-        // L1: src -> feat1
-        cmdList_->SetPipelineState(useFp16 ? cnnL1PsoFp16_.Get() : cnnL1PsoFp32_.Get());
-        cmdList_->SetComputeRootDescriptorTable(2, upInSrv);
-        cmdList_->SetComputeRootDescriptorTable(4, hSlot(16));
-        cmdList_->Dispatch(gx720, gy720, 1);
-
-        {
-            auto b1 = TransitionBarrier(cnnFeat1_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            cmdList_->ResourceBarrier(1, &b1);
-            cnnFeat1State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        }
-
-        // Fused L2 + L3 + skip in groupshared SLM: feat1 -> feat2
-        cmdList_->SetPipelineState(useFp16 ? cnnL2PsoFp16_.Get() : cnnL2PsoFp32_.Get());
-        cmdList_->SetComputeRootDescriptorTable(2, hSlot(17));
-        cmdList_->SetComputeRootDescriptorTable(4, hSlot(18));
-        cmdList_->Dispatch(gx720, gy720, 1);
-
-        {
-            auto b2 = TransitionBarrier(cnnFeat2_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            cmdList_->ResourceBarrier(1, &b2);
-            cnnFeat2State_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        }
-
-        // L4 Reconstruction: groupshared 4x4 Lanczos2(src) + C^0 8->3 residual(feat2) -> intermediateTex_
-        cmdList_->SetPipelineState(useFp16 ? cnnReconPsoFp16_.Get() : cnnReconPsoFp32_.Get());
-        cmdList_->SetComputeRootDescriptorTable(2, upInSrv);
-        cmdList_->SetComputeRootDescriptorTable(3, hSlot(19));
-        cmdList_->SetComputeRootDescriptorTable(4, interUav);
-        cmdList_->Dispatch(gxOut, gyOut, 1);
-    } else {
-        cmdList_->SetComputeRootSignature(easuRootSig_.Get());
-        cmdList_->SetPipelineState(useFp16 ? easuPsoFp16_.Get() : easuPsoFp32_.Get());
-        cmdList_->SetComputeRoot32BitConstants(0, 8, &easuCb, 0);
-        cmdList_->SetComputeRootDescriptorTable(1, upInSrv);
-        cmdList_->SetComputeRootDescriptorTable(2, interUav);
-        cmdList_->Dispatch((easuCb.dstW + 7) / 8, (easuCb.dstH + 7) / 8, 1);
     }
 
-    // Transition intermediate -> PIXEL_SHADER_RESOURCE, input -> inputStateBeforeAfter
-    {
-        D3D12_RESOURCE_BARRIER bars[2]{};
-        uint32_t n = 0;
-        bars[n++] = TransitionBarrier(intermediateTex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    // Transition intermediate -> PIXEL_SHADER_RESOURCE
+    if (intermediateState_ != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
+        auto b = TransitionBarrier(intermediateTex_.Get(), intermediateState_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        cmdList_->ResourceBarrier(1, &b);
         intermediateState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        if (inputStateBeforeAfter != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
-            bars[n++] = TransitionBarrier(inputResource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, inputStateBeforeAfter);
-        }
-        cmdList_->ResourceBarrier(n, bars);
     }
 
     // Choose render target: swap-chain backbuffer OR offscreen target
@@ -1294,7 +1336,7 @@ bool D3D12Upscaler::ProcessFrame(
         }
     }
 
-    // Pass 2: RCAS Pixel Shader
+    // Pass 2: RCAS Pixel Shader (with optional A/B Split-Screen & Bypass)
     D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(outWidth_), static_cast<float>(outHeight_), 0.0f, 1.0f};
     D3D12_RECT sc{0, 0, static_cast<LONG>(outWidth_), static_cast<LONG>(outHeight_)};
     cmdList_->RSSetViewports(1, &vp);
@@ -1313,12 +1355,26 @@ bool D3D12Upscaler::ProcessFrame(
     rcasCb.srcW = easuCb.dstW;
     rcasCb.srcH = easuCb.dstH;
     rcasCb.sharpness = std::clamp(cfg.sharpness, 0.0f, 1.0f);
-    cmdList_->SetGraphicsRoot32BitConstants(0, 8, &rcasCb, 0);
+    rcasCb.maxLobe = std::clamp(cfg.tuning.rcasMaxLobe, 0.01f, 0.25f);
+    rcasCb.highContrastGuard = std::clamp(cfg.tuning.rcasHighContrastGuard, 0.0f, 1.0f);
+    rcasCb.noiseSuppression = std::clamp(cfg.tuning.rcasNoiseSuppression, 0.0f, 1.0f);
+    rcasCb.compareMode = bypassAll ? 3u : static_cast<uint32_t>(cfg.tuning.splitMode);
+    rcasCb.splitPos = std::clamp(cfg.tuning.splitPosition, 0.05f, 0.95f);
+    rcasCb.rawSrcW = srcWidth;
+    rcasCb.rawSrcH = srcHeight;
+    cmdList_->SetGraphicsRoot32BitConstants(0, 16, &rcasCb, 0);
 
     D3D12_GPU_DESCRIPTOR_HANDLE interSrv = gpuBase;
     interSrv.ptr += 5 * srvDescSize_;
     cmdList_->SetGraphicsRootDescriptorTable(1, interSrv);
+    cmdList_->SetGraphicsRootDescriptorTable(2, inSrv);
     cmdList_->DrawInstanced(3, 1, 0, 0);
+
+    // Transition external input back -> inputStateBeforeAfter
+    if (inputStateBeforeAfter != D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE) {
+        auto b = TransitionBarrier(inputResource, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, inputStateBeforeAfter);
+        cmdList_->ResourceBarrier(1, &b);
+    }
 
     // Pass 3: Optional HUD overlay
     if (cfg.showHud && hudText && hudText[0] != '\0') {
