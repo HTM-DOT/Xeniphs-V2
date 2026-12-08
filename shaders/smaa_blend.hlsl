@@ -95,7 +95,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID)
         float total3         = sumEx3 + sumEy3;
         float clusterMask    = saturate((minAxis3 - 1.5f) * 0.85f) * saturate((total3 - 6.0f) * 0.65f);
         float pairMask       = saturate((pair3 - 1.0f) * 0.65f);
-        float thinStrokeMask = ((altX || altY) && (pair3 >= 1.0f || total3 >= 5.0f)) ? 0.85f : 0.0f;
+        float thinStrokeMask = ((altX || altY) && (pair3 >= 1.0f || total3 >= 5.0f)) ? 1.0f : 0.0f;
         float checkerMask    = (altX && altY) ? 0.95f : 0.0f;
         float protect        = saturate(max(max(clusterMask, pairMask), max(thinStrokeMask, checkerMask)));
         a *= F1(1.0f - protect);

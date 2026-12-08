@@ -182,7 +182,7 @@ F2 CalculateDiagWeights(int2 p, float2 e, int2 maxC, int maxDiag)
             d2 = uint(j);
         }
 
-        if ((d1 + d2) >= 2u)
+        if ((d1 + d2) >= 3u)
         {
             int2 end1 = p + int2(-int(d1), int(d1));
             int2 end2 = p + int2(int(d2), -int(d2));
@@ -216,7 +216,7 @@ F2 CalculateDiagWeights(int2 p, float2 e, int2 maxC, int maxDiag)
             d2 = uint(j);
         }
 
-        if ((d1 + d2) >= 2u)
+        if ((d1 + d2) >= 3u)
         {
             int2 end1 = p + int2(-int(d1), -int(d1));
             int2 end2 = p + int2(int(d2), int(d2));

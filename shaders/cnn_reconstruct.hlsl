@@ -223,7 +223,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
     // Coherent smooth-sided silhouette hybrid (SLM-cached 12-tap EASU)
     float easuBlend = 0.0f;
     [branch]
-    if (lrange > 0.18f && lrange < 0.65f)
+    if (lrange > 0.22f && lrange < 0.65f)
     {
         F3 eb, ec, ee, eh, ei, el, en, eo;
         if (useSlm)
@@ -311,7 +311,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uin
             dir = zro ? F2(1.0, 0.0) : dir * invDirLen;
 
             float diagFactor = saturate((2.0f * abs(float(dir.x) * float(dir.y)) - 0.12f) * 3.5f);
-            easuBlend = saturate((lrange - 0.18f) * 6.0f) * saturate((float(len) * 0.5f - 0.25f) * 3.0f) * diagFactor;
+            easuBlend = saturate((lrange - 0.22f) * 6.0f) * saturate((float(len) * 0.5f - 0.25f) * 3.0f) * diagFactor;
             [branch]
             if (easuBlend > 0.01f)
             {

@@ -59,7 +59,7 @@ inline void GenerateSmaaAreaLut128x192(std::array<uint8_t, 128 * 192 * 2>& outRG
         negArea = 0.0;
         posArea = 0.0;
         const uint32_t len = d1 + d2 + 1;
-        if (len < 3) return;
+        if (len < 4) return;
 
         if (e1 == 0 && e2 == 0) {
             negArea = 0.22;
